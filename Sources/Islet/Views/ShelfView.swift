@@ -3,6 +3,8 @@ import SwiftUI
 struct ShelfView: View {
     @ObservedObject var shelf: ShelfStore
     var isTargeted: Bool
+    /// Hands files to Claude (nil when the Claude tab is hidden).
+    var askClaude: (([URL]) -> Void)?
 
     var body: some View {
         if shelf.items.isEmpty {
@@ -15,6 +17,16 @@ struct ShelfView: View {
                         .foregroundStyle(.primary.opacity(0.7))
                         .contentTransition(.numericText())
                     Spacer()
+                    if let askClaude {
+                        Button {
+                            askClaude(shelf.items.map(\.url))
+                        } label: {
+                            Label("Demander à Claude", systemImage: "sparkle")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(PillButtonStyle())
+                        .help("Confier ces éléments à Claude et lui poser une question")
+                    }
                     Button {
                         shelf.airDrop(shelf.items)
                     } label: {
@@ -33,7 +45,7 @@ struct ShelfView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {
                         ForEach(shelf.items) { item in
-                            ShelfItemView(item: item, shelf: shelf)
+                            ShelfItemView(item: item, shelf: shelf, askClaude: askClaude)
                                 .transition(.scale(scale: 0.6).combined(with: .opacity))
                         }
                     }
@@ -81,6 +93,7 @@ struct ShelfView: View {
 private struct ShelfItemView: View {
     let item: ShelfStore.Item
     @ObservedObject var shelf: ShelfStore
+    var askClaude: (([URL]) -> Void)?
     @State private var hovering = false
     @Environment(\.colorScheme) private var scheme
 
@@ -129,6 +142,9 @@ private struct ShelfItemView: View {
             Button("Ouvrir") { shelf.open(item) }
             Button("Afficher dans le Finder") { shelf.reveal(item) }
             Button("Envoyer avec AirDrop") { shelf.airDrop([item]) }
+            if let askClaude {
+                Button("Demander à Claude") { askClaude([item.url]) }
+            }
             Divider()
             Button("Retirer de l'étagère", role: .destructive) { shelf.remove(item) }
         }

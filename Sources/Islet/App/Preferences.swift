@@ -5,6 +5,8 @@ enum Preferences {
     enum Key {
         static let showMedia = "showMediaActivity"
         static let showTrackPeek = "showTrackPeek"
+        /// Players other than Music and Spotify (browsers, Deezer…), via the system's Now Playing.
+        static let otherPlayers = "otherPlayers"
         static let notifications = "notificationsEnabled"
         static let showNotificationPeek = "showNotificationPeek"
         static let showVolumeHUD = "showVolumeHUD"
@@ -15,6 +17,8 @@ enum Preferences {
         static let openOnHover = "openOnHover"
         static let hapticFeedback = "hapticFeedback"
         static let showOnScreensWithoutNotch = "showOnScreensWithoutNotch"
+        /// Backing pixels the island reaches below the reported notch height (see NSScreen).
+        static let notchBottomPixels = "notchBottomPixels"
         static let swipeGestures = "swipeGestures"
         static let autoCheckUpdates = "autoCheckUpdates"
         static let lastAnnouncedUpdate = "lastAnnouncedUpdate"
@@ -46,6 +50,16 @@ enum Preferences {
         static let claudeDesktopAlerts = "claudeDesktopAlerts"
         /// Claude Desktop: its own banners are dismissed as soon as they appear.
         static let claudeReplaceBanners = "claudeReplaceBanners"
+        /// Claude Code (CLI) hooks installed and the island listening to them.
+        static let claudeCodeEnabled = "claudeCodeEnabled"
+        /// Claude Code's permission requests can be answered in the island.
+        static let claudeCodeApprovals = "claudeCodeApprovals"
+        /// The closed island shows when Claude Code is working.
+        static let claudeCodeActivity = "claudeCodeActivity"
+
+        /// ⌃⌥C opens the eyedropper from any app.
+        static let colorPickerShortcut = "colorPickerShortcut"
+        static let showControlsTab = "showControlsTab"
 
         // Notes
         static let quickNoteShortcut = "quickNoteShortcut"
@@ -62,6 +76,7 @@ enum Preferences {
         UserDefaults.standard.register(defaults: [
             Key.showMedia: true,
             Key.showTrackPeek: true,
+            Key.otherPlayers: true,
             Key.notifications: true,
             Key.showNotificationPeek: true,
             Key.showVolumeHUD: true,
@@ -72,6 +87,7 @@ enum Preferences {
             Key.openOnHover: false,
             Key.hapticFeedback: true,
             Key.showOnScreensWithoutNotch: true,
+            Key.notchBottomPixels: 2,
             Key.swipeGestures: true,
             Key.autoCheckUpdates: true,
             Key.appearance: ThemeAppearance.dark.rawValue,
@@ -87,11 +103,16 @@ enum Preferences {
             Key.showCaptureTab: true,
             Key.showNotesTab: true,
             Key.showClaudeTab: true,
+            Key.showControlsTab: true,
+            Key.colorPickerShortcut: true,
             Key.claudeModel: ClaudeService.Model.opus.rawValue,
             Key.claudeEffort: ClaudeService.Effort.low.rawValue,
             Key.claudeAutonomy: ClaudeService.Autonomy.ask.rawValue,
             Key.claudeDesktopAlerts: true,
             Key.claudeReplaceBanners: true,
+            Key.claudeCodeEnabled: false,
+            Key.claudeCodeApprovals: true,
+            Key.claudeCodeActivity: true,
             Key.quickNoteShortcut: QuickNoteShortcut.controlOptionN.rawValue,
             Key.captureDelay: 0,
             Key.captureToClipboard: false,

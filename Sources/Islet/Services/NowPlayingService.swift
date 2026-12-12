@@ -2,12 +2,14 @@ import AppKit
 import ImageIO
 import SwiftUI
 
-/// Tracks what Music or Spotify is playing.
+/// Tracks what is playing: Music and Spotify natively, any other player (YouTube or
+/// Deezer in a browser, the Deezer app, VLC, Podcasts…) through the system's Now Playing.
 ///
-/// Metadata arrives through the players' public distributed notifications (no polling,
-/// no permission). Artwork, playback position and controls use AppleScript, which macOS
-/// gates behind the "Automation" permission prompt. Scripts are always wrapped in an
-/// `is running` check so Islet never launches a player by itself.
+/// Music and Spotify: metadata arrives through the players' public distributed
+/// notifications (no polling, no permission). Artwork, playback position and controls use
+/// AppleScript, which macOS gates behind the "Automation" permission prompt. Scripts are
+/// always wrapped in an `is running` check so Islet never launches a player by itself.
+/// Other players: see `NowPlayingBridge`. Every player shares the same interface.
 @MainActor
 final class NowPlayingService: ObservableObject {
     enum Player: String, CaseIterable {
@@ -51,7 +53,26 @@ final class NowPlayingService: ObservableObject {
         var duration: TimeInterval
     }
 
-    @Published private(set) var player: Player?
+    /// Where the current track comes from.
+    enum Source: Equatable {
+        case scripted(Player)
+        /// Any other app, by bundle identifier, through the system's Now Playing.
+        case system(String)
+
+        var bundleID: String {
+            switch self {
+            case .scripted(let player): player.rawValue
+            case .system(let bundleID): bundleID
+            }
+        }
+    }
+
+    @Published private(set) var source: Source?
+    /// The scripted player (Music, Spotify) currently shown, if any.
+    private var player: Player? {
+        if case .scripted(let player) = source { return player }
+        return nil
+    }
     @Published private(set) var track: Track?
     @Published private(set) var isPlaying = false
     @Published private(set) var artwork: NSImage?
@@ -60,6 +81,9 @@ final class NowPlayingService: ObservableObject {
     @Published private(set) var positionDate = Date()
 
     private let runner = AppleScriptRunner()
+    private let bridge = NowPlayingBridge()
+    /// Last state reported by the system's Now Playing (other players).
+    private var systemState: NowPlayingBridge.State?
     private var artworkTrackID: String?
     private var observers: [NSObjectProtocol] = []
 
@@ -90,11 +114,22 @@ final class NowPlayingService: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let bundleID, bundleID == self.player?.rawValue else { return }
                 self.clear()
+                if self.systemState != nil { self.bridge.send(.refresh) }
             }
         }
         observers.append(terminated)
 
         refreshFromRunningPlayers()
+
+        bridge.onState = { [weak self] state in self?.handleSystem(state) }
+        updateBridge()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateBridge() }
+        }
+    }
+
+    private func updateBridge() {
+        bridge.setEnabled(Preferences.bool(Preferences.Key.showMedia) && Preferences.bool(Preferences.Key.otherPlayers))
     }
 
     // MARK: - Public API
@@ -106,34 +141,76 @@ final class NowPlayingService: ObservableObject {
         return track.duration > 0 ? min(max(value, 0), track.duration) : max(value, 0)
     }
 
-    func togglePlayPause() {
-        guard let player else { return }
-        isPlaying.toggle()
-        setPosition(elapsed(at: Date()))
-        runner.run(player.script("playpause"))
+    /// Name of the app playing ("Spotify", "Safari", "Deezer"…).
+    var playerName: String? {
+        guard let source else { return nil }
+        if case .scripted(let player) = source { return player.displayName }
+        return Self.appName(for: source.bundleID)
     }
 
+    var playerIcon: NSImage? {
+        guard let source else { return nil }
+        if case .scripted(let player) = source { return player.icon }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+    }
+
+    /// Seeking needs a known duration (live streams have none).
+    var canSeek: Bool { (track?.duration ?? 0) > 0 }
+
+    func togglePlayPause() {
+        guard let source else { return }
+        isPlaying.toggle()
+        setPosition(elapsed(at: Date()))
+        switch source {
+        case .scripted(let player): runner.run(player.script("playpause"))
+        case .system: bridge.send(.toggle)
+        }
+    }
+
+    /// The last skip asked from Islet: 1 next, -1 previous (the next cover slides in
+    /// from that side).
+    private var skipDirection = 0
+    private var skipDate = Date.distantPast
+    /// How the current cover arrived: 1 / -1 slid in after a skip, 0 cross-faded.
+    @Published private(set) var artworkSlide = 0
+
     func next() {
-        guard let player else { return }
-        runner.run(player.script("next track"))
+        guard let source else { return }
+        skipDirection = 1
+        skipDate = Date()
+        switch source {
+        case .scripted(let player): runner.run(player.script("next track"))
+        case .system: bridge.send(.next)
+        }
     }
 
     func previous() {
-        guard let player else { return }
-        runner.run(player.script("previous track"))
+        guard let source else { return }
+        skipDirection = -1
+        skipDate = Date()
+        switch source {
+        case .scripted(let player): runner.run(player.script("previous track"))
+        case .system: bridge.send(.previous)
+        }
     }
 
     func seek(to seconds: TimeInterval) {
-        guard let player, let track else { return }
+        guard let source, let track else { return }
         let clamped = min(max(seconds, 0), max(track.duration, 0))
         setPosition(clamped)
-        let value = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), clamped)
-        runner.run(player.script("set player position to \(value)"), cacheable: false)
+        switch source {
+        case .scripted(let player):
+            let value = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), clamped)
+            runner.run(player.script("set player position to \(value)"), cacheable: false)
+        case .system:
+            bridge.seek(to: clamped)
+        }
     }
 
     /// Re-syncs the playback position (called when the island opens).
     func refreshPosition() {
-        guard let player, track != nil else { return }
+        guard let player, track != nil else { return }  // System players report it themselves.
         runner.run(player.script("return player position")) { [weak self] result in
             guard let self, self.player == player, let seconds = result?.doubleValue else { return }
             self.setPosition(seconds)
@@ -141,9 +218,69 @@ final class NowPlayingService: ObservableObject {
     }
 
     func openPlayer() {
+        if case .system(let bundleID) = source {
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+                app.activate()
+                return
+            }
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            }
+            return
+        }
         let target = player ?? (Player.spotify.isRunning ? .spotify : .music)
         guard let url = target.appURL else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    private static var appNames: [String: String] = [:]
+
+    private static func appName(for bundleID: String) -> String {
+        if let cached = appNames[bundleID] { return cached }
+        var name = bundleID
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let bundle = Bundle(url: url)
+            name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+        }
+        appNames[bundleID] = name
+        return name
+    }
+
+    // MARK: - Other players (system Now Playing)
+
+    private func handleSystem(_ state: NowPlayingBridge.State?) {
+        // Music and Spotify come through their own, richer channel.
+        if let state, Player(rawValue: state.bundleID) != nil { return }
+        systemState = state
+        guard let state else {
+            if case .system = source {
+                clear()
+                // Music or Spotify may still be there, paused.
+                refreshFromRunningPlayers()
+            }
+            return
+        }
+        // A scripted player that is playing keeps the island; otherwise the latest wins.
+        if player != nil, isPlaying, !state.isPlaying { return }
+        let system = Source.system(state.bundleID)
+        let newTrack = Track(id: "\(state.bundleID)|\(state.title)|\(state.artist)|\(state.album)",
+                             title: state.title, artist: state.artist, album: state.album,
+                             duration: state.duration)
+        if source != system { source = system }
+        if track != newTrack { track = newTrack }
+        if isPlaying != state.isPlaying { isPlaying = state.isPlaying }
+        position = state.position
+        positionDate = state.positionDate
+        let artworkKey = newTrack.id + "|" + state.artworkID
+        if let data = state.artwork {
+            artworkTrackID = artworkKey
+            processArtwork(data, trackID: artworkKey)
+        } else if state.artworkID.isEmpty, artworkTrackID != artworkKey {
+            artworkTrackID = artworkKey
+            setArtwork(nil, accent: .white)
+        }
     }
 
     // MARK: - Notifications
@@ -151,11 +288,15 @@ final class NowPlayingService: ObservableObject {
     private func handle(_ info: [AnyHashable: Any], from source: Player) {
         let state = info["Player State"] as? String ?? ""
         if state == "Stopped" {
-            if player == nil || player == source { clear() }
+            if self.source == nil || player == source {
+                clear()
+                // Another app may be playing through the system: show it again.
+                if systemState != nil { bridge.send(.refresh) }
+            }
             return
         }
         // Another player is actively playing: ignore paused chatter from this one.
-        if state != "Playing", let current = player, current != source, isPlaying { return }
+        if state != "Playing", let current = self.source, current != .scripted(source), isPlaying { return }
 
         let title = info["Name"] as? String ?? ""
         let artist = info["Artist"] as? String ?? ""
@@ -179,7 +320,7 @@ final class NowPlayingService: ObservableObject {
     }
 
     private func apply(player source: Player, track newTrack: Track, playing: Bool) {
-        if player != source { player = source }
+        if self.source != .scripted(source) { self.source = .scripted(source) }
         if track != newTrack { track = newTrack }
         if isPlaying != playing { isPlaying = playing }
         if artworkTrackID != newTrack.id {
@@ -189,7 +330,7 @@ final class NowPlayingService: ObservableObject {
     }
 
     private func clear() {
-        player = nil
+        source = nil
         track = nil
         isPlaying = false
         artwork = nil
@@ -216,7 +357,7 @@ final class NowPlayingService: ObservableObject {
             runner.run(source.script(body)) { [weak self] result in
                 guard let self, let result, result.numberOfItems >= 6 else { return }
                 let state = result.atIndex(1)?.stringValue ?? ""
-                guard state == "playing" || (state == "paused" && self.player == nil) else { return }
+                guard state == "playing" || (state == "paused" && self.source == nil) else { return }
                 let title = result.atIndex(2)?.stringValue ?? ""
                 let artist = result.atIndex(3)?.stringValue ?? ""
                 let album = result.atIndex(4)?.stringValue ?? ""
@@ -280,6 +421,10 @@ final class NowPlayingService: ObservableObject {
     }
 
     private func setArtwork(_ image: NSImage?, accent: NSColor) {
+        // A cover that follows a skip from Islet slides in from that side.
+        let slide = Date().timeIntervalSince(skipDate) < 5 ? skipDirection : 0
+        skipDate = .distantPast
+        if artworkSlide != slide { artworkSlide = slide }
         // Animated: a non-square cover reshapes the artwork frame (and the island).
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
             artwork = image
@@ -299,7 +444,7 @@ final class NowPlayingService: ObservableObject {
 extension NowPlayingService {
     /// Used by the `--snapshot` developer mode only.
     func debugInject(track: Track, artwork: NSImage?, accent: NSColor, playing: Bool, position: TimeInterval) {
-        player = .music
+        source = .scripted(.music)
         self.track = track
         self.artwork = artwork
         self.accent = accent

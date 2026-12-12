@@ -3,6 +3,7 @@ import SwiftUI
 struct MediaPlayerView: View {
     @ObservedObject var media: NowPlayingService
     @ObservedObject var volume: VolumeService
+    var swipe: SwipeOffset
     var visible: Bool
 
     @Environment(\.islandTheme) private var theme
@@ -18,51 +19,11 @@ struct MediaPlayerView: View {
 
     private func player(_ track: NowPlayingService.Track) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 12) {
-                // Follows the cover's real shape (square, 16:9 podcast, portrait…).
-                ArtworkView(image: media.artwork, cornerRadius: 13)
-                    .frame(width: 62 * media.artworkAspect, height: 62)
-                    .shadow(color: accent.opacity(0.28), radius: 9, y: 2)
-                    .overlay(alignment: .bottomTrailing) {
-                        if let icon = media.player?.icon {
-                            Image(nsImage: icon)
-                                .resizable()
-                                .frame(width: 20, height: 20)
-                                .shadow(color: .black.opacity(0.5), radius: 2)
-                                .offset(x: 6, y: 6)
-                        }
-                    }
-                    .onTapGesture { media.openPlayer() }
-                    .help("Ouvrir \(media.player?.displayName ?? "le lecteur")")
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title.isEmpty ? "Sans titre" : track.title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(track.artist.isEmpty ? (media.player?.displayName ?? "") : track.artist)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.6))
-                    if !track.album.isEmpty {
-                        Text(track.album)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.primary.opacity(0.38))
-                    }
-                }
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .contentTransition(.opacity)
-                .animation(.easeInOut(duration: 0.3), value: track.id)
-
-                Spacer(minLength: 0)
-
-                Equalizer(color: theme.accentNSColor(artwork: media.accent), isAnimating: media.isPlaying, barCount: 5,
-                              visible: visible, showDelay: 0.08)
-                    .frame(width: 22, height: 16)
-                    .opacity(media.isPlaying ? 1 : 0.35)
-                    .padding(.trailing, 2)
-            }
+            // A two-finger swipe on the player skips the track: this row follows the fingers.
+            SwipeNudge(swipe: swipe) { header(track) }
 
             PlaybackProgress(media: media, accent: accent)
+                .disabled(!media.canSeek)
 
             HStack(spacing: 0) {
                 HStack(spacing: 6) {
@@ -86,6 +47,57 @@ struct MediaPlayerView: View {
                 .allowsHitTesting(false)
                 .animation(.easeInOut(duration: 0.8), value: media.accent)
         }
+        .accessibilityAction(named: "Morceau suivant") { media.next() }
+        .accessibilityAction(named: "Morceau précédent") { media.previous() }
+    }
+
+    private func header(_ track: NowPlayingService.Track) -> some View {
+        HStack(spacing: 12) {
+            // Follows the cover's real shape (square, 16:9 video, portrait…).
+            ArtworkView(image: media.artwork, cornerRadius: 13, slide: media.artworkSlide)
+                .frame(width: 62 * media.artworkAspect, height: 62)
+                .shadow(color: accent.opacity(0.28), radius: 9, y: 2)
+                .overlay(alignment: .bottomTrailing) {
+                    if let icon = media.playerIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 20, height: 20)
+                            .shadow(color: .black.opacity(0.5), radius: 2)
+                            .offset(x: 6, y: 6)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                            .id(media.source?.bundleID)
+                    }
+                }
+                .animation(.spring(response: 0.35, dampingFraction: 0.75), value: media.source)
+                .onTapGesture { media.openPlayer() }
+                .help("Ouvrir \(media.playerName ?? "le lecteur")")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title.isEmpty ? "Sans titre" : track.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(track.artist.isEmpty ? (media.playerName ?? "") : track.artist)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.6))
+                if !track.album.isEmpty {
+                    Text(track.album)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.primary.opacity(0.38))
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.3), value: track.id)
+
+            Spacer(minLength: 0)
+
+            Equalizer(color: theme.accentNSColor(artwork: media.accent), isAnimating: media.isPlaying, barCount: 5,
+                      visible: visible, showDelay: 0.08)
+                .frame(width: 22, height: 16)
+                .opacity(media.isPlaying ? 1 : 0.35)
+                .padding(.trailing, 2)
+        }
     }
 
     private var emptyState: some View {
@@ -103,7 +115,7 @@ struct MediaPlayerView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Aucune lecture")
                     .font(.system(size: 14, weight: .semibold))
-                Text("Lancez un morceau dans Musique ou Spotify.")
+                Text("Lancez un morceau dans Musique, Spotify, Deezer ou sur YouTube.")
                     .font(.system(size: 11))
                     .foregroundStyle(.primary.opacity(0.5))
                     .fixedSize(horizontal: false, vertical: true)

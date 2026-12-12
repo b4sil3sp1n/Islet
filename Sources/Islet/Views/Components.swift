@@ -151,29 +151,78 @@ final class EqualizerLayerView: NSView {
 struct ArtworkView: View {
     var image: NSImage?
     var cornerRadius: CGFloat
+    /// 1 / -1: after a skip, the new cover slides in from the right / left like a card
+    /// (the old one leaves the other way); 0: covers cross-fade.
+    var slide: Int = 0
 
     var body: some View {
         ZStack {
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
-            } else {
-                LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: "music.note")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(0.5))
+            Group {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    ZStack {
+                        LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        Image(systemName: "music.note")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.5))
+                    }
+                }
             }
+            .id(image.map(ObjectIdentifier.init))
+            .transition(transition)
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
         )
-        .animation(.easeInOut(duration: 0.35), value: image)
+        .animation(slide == 0 ? .easeInOut(duration: 0.35) : .spring(response: 0.42, dampingFraction: 0.88), value: image)
+        .accessibilityHidden(true)
+    }
+
+    private var transition: AnyTransition {
+        guard slide != 0, !AnimationTuning.reduceMotion else { return .opacity }
+        let incoming: Edge = slide > 0 ? .trailing : .leading
+        let outgoing: Edge = slide > 0 ? .leading : .trailing
+        return .asymmetric(insertion: .move(edge: incoming).combined(with: .opacity.animation(.easeOut(duration: 0.2))),
+                           removal: .move(edge: outgoing).combined(with: .opacity.animation(.easeIn(duration: 0.25))))
+    }
+}
+
+/// Follows the fingers during a two-finger swipe on the player (rubber-banded), then
+/// springs back: the skip feels physical.
+struct SwipeNudge<Content: View>: View {
+    @ObservedObject var swipe: SwipeOffset
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content.offset(x: swipe.offset)
+    }
+}
+
+/// Live offset of a two-finger swipe in progress (music, calendar weeks; see
+/// NotchWindowController.handleScroll), or of a mouse drag doing the same.
+@MainActor
+final class SwipeOffset: ObservableObject {
+    @Published private(set) var offset: CGFloat = 0
+    private var limit: CGFloat = 14
+
+    /// `distance`: accumulated horizontal travel of the fingers, in points.
+    func track(_ distance: CGFloat, limit: CGFloat) {
+        self.limit = limit
+        guard !AnimationTuning.reduceMotion else { return }
+        // Resists more and more, like a rubber band.
+        offset = limit * CGFloat(tanh(Double(distance / (limit * 3))))
+    }
+
+    func release() {
+        guard offset != 0 else { return }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) { offset = 0 }
     }
 }
 

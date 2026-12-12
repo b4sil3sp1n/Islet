@@ -116,6 +116,7 @@ struct IslandTheme: Equatable {
     var showCaptureTab = true
     var showNotesTab = true
     var showClaudeTab = true
+    var showControlsTab = true
     /// Order of the open island's tabs, as arranged in Settings.
     var tabOrder: [NotchViewModel.Tab] = NotchViewModel.Tab.allCases
     var systemIsDark = true
@@ -230,6 +231,7 @@ final class ThemeStore: ObservableObject {
         theme.showCaptureTab = defaults.bool(forKey: Preferences.Key.showCaptureTab)
         theme.showNotesTab = defaults.bool(forKey: Preferences.Key.showNotesTab)
         theme.showClaudeTab = defaults.bool(forKey: Preferences.Key.showClaudeTab)
+        theme.showControlsTab = defaults.bool(forKey: Preferences.Key.showControlsTab)
         theme.tabOrder = Preferences.tabOrder()
         theme.systemIsDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .aqua
         theme.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

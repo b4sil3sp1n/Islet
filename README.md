@@ -28,7 +28,7 @@ Islet transforme l'encoche des MacBook Air et Pro en surface vivante, à la mani
 
 | | |
 |---|---|
-| ![Lecture en cours](docs/images/closed-media.png) | **Lecture en cours** : pochette à gauche, égaliseur animé à droite (Musique et Spotify). |
+| ![Lecture en cours](docs/images/closed-media.png) | **Lecture en cours** : pochette à gauche, égaliseur animé à droite. Musique, Spotify, Deezer, YouTube ou SoundCloud dans le navigateur, VLC, Podcasts… Balayez à deux doigts pour changer de morceau. |
 | ![Aperçu du morceau](docs/images/closed-track.png) | **Aperçu du morceau** : au changement de piste, le titre et l'artiste glissent sous la caméra. |
 | ![Notification](docs/images/closed-notification.png) | **Notifications** : l'expéditeur et le message apparaissent à leur arrivée. Un clic ouvre la liste. |
 | ![Appareil audio connecté](docs/images/closed-airpods.png) | **Appareil audio** : modèle 3D animé (écouteurs, casque, enceinte, Mac…) à la connexion. |
@@ -38,6 +38,8 @@ Islet transforme l'encoche des MacBook Air et Pro en surface vivante, à la mani
 | ![Capture enregistrée](docs/images/closed-captured.png) | **Capture enregistrée** : la vignette tombe dans l'encoche, prête à être glissée vers une app. |
 | ![Tâche terminée dans Claude](docs/images/closed-claude.png) | **Claude a terminé** : une tâche finie dans Claude Desktop (ou dans l'île) s'annonce avec ses derniers mots ; un clic ouvre la conversation. Les bannières de Claude sont remplacées, les suivantes s'enchaînent sans que l'île se replie. |
 | ![Fichiers glissés vers l'encoche](docs/images/closed-file-drag.png) | **Étagère** : dès que vous glissez des fichiers, l'encoche vous invite à les déposer. |
+| ![Claude Code demande l'autorisation d'exécuter une commande](docs/images/closed-claude-code.png) | **Claude Code** (terminal, IDE) : fin de tâche, question en attente, et demandes d'autorisation à accepter ou refuser depuis l'île. |
+| ![Couleur choisie à la pipette](docs/images/closed-color.png) | **Pipette** : ⌃⌥C depuis n'importe quelle app, la couleur visée est copiée et tombe dans l'encoche. |
 
 ### Dans l'île ouverte
 
@@ -51,15 +53,23 @@ Islet transforme l'encoche des MacBook Air et Pro en surface vivante, à la mani
 | ![Onglet Notes : une note avec liste de cases à cocher](docs/images/open-notes-text.png) | ![Onglet Notes : un croquis](docs/images/open-notes.png) |
 | Le titre se met en forme tout seul, `- ` lance une liste à puces et `[] ` une liste de cases à cocher. | Stylo à encre vivante, surligneur, formes, gomme. **Maintenez à la fin d'un trait** pour le redresser en ligne, rectangle ou ellipse. |
 
+| Contrôles | Fichiers pour Claude |
+|---|---|
+| ![Onglet Contrôles : son, écran, clavier et pipette](docs/images/open-controls.png) | ![Fichiers glissés sur l'île : Étagère ou Claude](docs/images/open-drop-claude.png) |
+| Son, luminosité de l'écran et du clavier en grands curseurs, pipette avec HEX, RGB, HSL et les dernières couleurs. | Glissez des fichiers sur l'encoche : à gauche l'Étagère, à droite Claude, qui les lit pour répondre à votre question. |
+
 | Claude | Capture |
 |---|---|
 | ![Onglet Claude : Claude demande l'autorisation de modifier un fichier](docs/images/open-claude-agent.png) | ![Onglet Capture](docs/images/open-capture.png) |
 | Claude répond, lit vos fichiers, cherche sur le web, et modifie ou exécute **après votre accord** dans l'île. | Écran, fenêtre ou zone, en photo ou en vidéo. |
 
-- **Accueil** : lecteur complet (pochette au format réel, barre de progression déplaçable, volume) et calendrier de la semaine avec les événements du jour.
+- **Accueil** : lecteur complet (pochette au format réel, barre de progression déplaçable, volume) et calendrier de la semaine avec les événements du jour. Musique, Spotify, et tous les autres lecteurs : Deezer, YouTube ou SoundCloud dans le navigateur, VLC, Podcasts… Balayez à deux doigts sur le lecteur pour changer de morceau.
+- **Contrôles** : son, luminosité de l'écran et du clavier en grands curseurs verticaux, et la **pipette** (aussi **⌃⌥C depuis n'importe quelle app**) : la couleur visée est copiée en HEX, RGB ou HSL, avec l'historique des dernières.
 - **Notes** : prenez une note ou faites un schéma sans quitter ce que vous faites. **⌃⌥N, depuis n'importe quelle app**, ouvre l'île sur une note vierge, prête à écrire ; Échap la referme. L'île s'agrandit sur cet onglet pour laisser de la place. Les croquis : stylo dont l'épaisseur suit la vitesse du geste, surligneur, ligne, flèche, rectangle et ellipse (⇧ pour contraindre), gomme, 7 couleurs, 3 épaisseurs, annuler / rétablir (⌘Z, ⇧⌘Z). Copiez une note ou glissez-la dans une autre app : le texte tel quel, le croquis en image PNG sur fond blanc. Une note supprimée se récupère quelques secondes avec « Annuler ».
 - **Étagère** : glissez des fichiers ou des dossiers sur l'encoche pour les garder sous la main, puis glissez-les ailleurs ou envoyez-les par AirDrop.
 - **Claude** : demandez, ou faites faire. Claude lit vos fichiers, cherche et lit des pages web (sources en lien), et, quand vous le lui demandez, modifie des fichiers ou exécute des commandes : chaque action de ce type s'affiche d'abord dans l'île (« Refuser », « Toujours », « Autoriser »). Les étapes défilent en direct puis se replient en un résumé ; la réponse s'écrit avec un fondu. Il travaille dans le dossier choisi en haut de l'onglet (votre dossier personnel par défaut). Île fermée, l'encoche montre que Claude travaille, puis annonce la réponse ou la demande d'accord. Utilise [Claude Code](https://code.claude.com/docs) et votre compte Claude, sans clé API ; connexion possible depuis l'île.
+- **Fichiers pour Claude** : glissez des fichiers sur l'encoche puis vers « Demander à Claude » (ou le trombone) : Claude les lit et vous posez la question.
+- **Claude Code** (terminal, IDE) : fins de tâche annoncées, et autorisations accordées ou refusées depuis l'île. Activable dans Réglages › Notifications.
 - **Claude Desktop** : quand une tâche se termine ou que Claude attend votre réponse, l'île l'annonce à la place de la bannière de Claude, avec la fin de sa réponse ; un clic ouvre la bonne conversation. Activable dans Réglages › Notifications.
 - **Capture** : toutes les captures de macOS en un clic. Photo de l'écran, d'une fenêtre ou d'une zone ; vidéo de l'écran ou d'une zone. Délai (3, 5 ou 10 s, avec compte à rebours dans l'encoche), copie dans le presse-papiers, curseur, micro, clics. Pendant un enregistrement, l'encoche affiche un point rouge et la durée : un clic dessus l'arrête. La capture « tombe » ensuite dans l'encoche ; glissez sa vignette vers n'importe quelle app. Les fichiers vont dans le dossier choisi pour les captures de macOS (⇧⌘5 › Options).
 

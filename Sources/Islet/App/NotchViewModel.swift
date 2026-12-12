@@ -9,7 +9,7 @@ final class NotchViewModel: ObservableObject {
     enum Status: Equatable { case closed, peeking, open }
 
     enum Tab: String, CaseIterable, Identifiable {
-        case home, notifications, timer, notes, shelf, capture, claude
+        case home, notifications, timer, controls, notes, shelf, capture, claude
         var id: Self { self }
         /// Pages that need more height: the island stretches when they show.
         var isTall: Bool { self == .notes || self == .claude }
@@ -22,6 +22,7 @@ final class NotchViewModel: ObservableObject {
             case .shelf: "Étagère"
             case .capture: "Capture"
             case .claude: "Claude"
+            case .controls: "Contrôles"
             }
         }
         var symbol: String {
@@ -33,6 +34,7 @@ final class NotchViewModel: ObservableObject {
             case .shelf: "tray.full.fill"
             case .capture: "camera.viewfinder"
             case .claude: "sparkle"
+            case .controls: "slider.vertical.3"
             }
         }
     }
@@ -62,6 +64,8 @@ final class NotchViewModel: ObservableObject {
         case claudeCard(ClaudeCard)
         /// Claude is working in the island's Claude tab while the island is closed.
         case claudeWorking
+        /// The eyedropper just picked (and copied) a colour.
+        case colorPicked(ColorPickerService.Picked)
 
         /// Height the activity adds under the camera row.
         var extraHeight: CGFloat {
@@ -98,6 +102,7 @@ final class NotchViewModel: ObservableObject {
             case .fileDrag: "fileDrag"
             case .claudeCard: "claudeCard"
             case .claudeWorking: "claudeWorking"
+            case .colorPicked: "color"
             }
         }
     }
@@ -111,6 +116,13 @@ final class NotchViewModel: ObservableObject {
     private(set) var previousCompact: Compact = .idle
     @Published private(set) var notch: NotchMetrics = .fallback
     @Published private(set) var isDropTargeted = false
+    /// Where files dragged over the open island will go (the half under the pointer).
+    enum DropTarget: Equatable { case shelf, claude }
+    @Published private(set) var dropTarget: DropTarget = .shelf
+    /// How many items the drag in progress carries.
+    @Published private(set) var dragItemCount = 0
+    /// The Claude tab should focus its field (files were just handed to Claude).
+    @Published var claudeComposerPending = false
     /// The open layout is in the view tree (stays mounted while it fades out on close).
     @Published private(set) var expandedMounted = false
     /// Drives the open content's opacity: everything fades together, on one curve.
@@ -124,9 +136,13 @@ final class NotchViewModel: ObservableObject {
     @Published private(set) var isComposing = false
 
     let media = NowPlayingService()
+    /// Live offset of a two-finger swipe on the player.
+    let mediaSwipe = SwipeOffset()
     let volume = VolumeService()
     let battery = BatteryService()
     let calendar = CalendarService()
+    /// Turns the calendar's weeks (arrows, swipes).
+    let weekPager = WeekPager()
     let lock = LockService()
     let shelf = ShelfStore()
     let timer = TimerService()
@@ -143,7 +159,10 @@ final class NotchViewModel: ObservableObject {
     let notes = NotesStore()
     #endif
     let claude = ClaudeService()
+    let brightness = BrightnessService()
+    let colorPicker = ColorPickerService()
     let claudeDesktop = ClaudeDesktopWatcher()
+    let claudeCode = ClaudeCodeBridge()
 
     var openSettings: (() -> Void)?
     /// Lets the panel take / release keyboard focus (set by the window controller).
@@ -161,6 +180,7 @@ final class NotchViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init() {
+        weekPager.calendar = calendar
         wireServices()
         recomputeCompact(animated: false)
         // Warm-up: build the open layout once, invisibly, shortly after launch (view graph,
@@ -193,7 +213,8 @@ final class NotchViewModel: ObservableObject {
             case .notes: theme.showNotesTab || self.tab == .notes
             case .shelf: theme.showShelfTab || !shelf.items.isEmpty
             case .capture: theme.showCaptureTab || capture.isRecording || !capture.recents.isEmpty && tab == .capture
-            case .claude: theme.showClaudeTab || self.tab == .claude
+            case .claude: theme.showClaudeTab || self.tab == .claude || !claudeCode.pending.isEmpty
+            case .controls: theme.showControlsTab || self.tab == .controls
             }
         }
     }
@@ -209,7 +230,7 @@ final class NotchViewModel: ObservableObject {
     /// Extra height of the "capture saved" card.
     nonisolated static let captureCardHeight: CGFloat = 62
     /// Extra height of a Claude card (task finished, waiting for you).
-    nonisolated static let claudeCardHeight: CGFloat = 50
+    nonisolated static let claudeCardHeight: CGFloat = 55
     /// How long the audio device connection card stays.
     static let deviceCardDuration: TimeInterval = 4.2
 
@@ -234,6 +255,7 @@ final class NotchViewModel: ObservableObject {
         case .fileDrag: return h + 34
         case .claudeCard: return 116
         case .claudeWorking: return h + 22
+        case .colorPicked: return 78
         }
     }
 
@@ -247,7 +269,8 @@ final class NotchViewModel: ObservableObject {
             // At rest the island hides entirely behind the camera housing: `notch` is
             // overscanned to cover the hardware's edges while an activity shows, which
             // would otherwise leave a thin black band under the notch.
-            return CGSize(width: n.width - NotchViewModel.restInset.width * 2, height: n.height - NotchViewModel.restInset.height)
+            return CGSize(width: n.width - NotchViewModel.restInset.width * 2,
+                          height: n.height - notch.bottomAdjust - NotchViewModel.restInset.height)
         case .closed, .peeking:
             var size = CGSize(width: n.width + sideWidth(for: compact) * 2, height: n.height)
             size.height += compact.extraHeight
@@ -286,8 +309,8 @@ final class NotchViewModel: ObservableObject {
         CGSize(width: islandSize.width + radii.top * 2, height: islandSize.height)
     }
 
-    /// How far inside the (overscanned) notch the island sits at rest.
-    static let restInset = CGSize(width: 3, height: 4)
+    /// How far inside the notch (as macOS reports it) the island sits at rest.
+    static let restInset = CGSize(width: 3, height: 2)
 
     func updateNotch(_ metrics: NotchMetrics) {
         notch = metrics
@@ -303,7 +326,8 @@ final class NotchViewModel: ObservableObject {
         if case .notification = transient { self.tab = .notifications }
         if case .update = transient { self.tab = .home }
         if case .captured = transient { self.tab = .capture }
-        if case .claudeCard(let card) = compact, card.source == .islet { self.tab = .claude }
+        if case .colorPicked = transient { self.tab = .controls }
+        if case .claudeCard(let card) = compact, card.opensClaudeTab { self.tab = .claude }
         if capture.isRecording { self.tab = .capture }
         transient = nil
         if let tab { self.tab = tab }
@@ -346,6 +370,7 @@ final class NotchViewModel: ObservableObject {
             if delay > .zero { try? await Task.sleep(for: delay) }
             self?.media.refreshPosition()
             self?.calendar.reload()
+            self?.brightness.refresh()
         }
     }
 
@@ -453,6 +478,25 @@ final class NotchViewModel: ObservableObject {
         let on = Preferences.bool(Preferences.Key.claudeDesktopAlerts)
         claudeDesktop.setEnabled(on)
         notifications.claudeDesktop = on ? claudeDesktop : nil
+        claudeCode.setEnabled(Preferences.bool(Preferences.Key.claudeCodeEnabled))
+    }
+
+    /// Claude Code in a terminal or an IDE (through its hooks).
+    private func claudeCodeEvent(_ event: ClaudeCodeBridge.Event) {
+        switch event {
+        case .finished(let project, let detail, let terminal):
+            presentClaudeCard(ClaudeCard(id: UUID().uuidString, source: .terminal(terminal), kind: .finished,
+                                         title: "Claude Code a terminé", detail: detail, project: project))
+        case .needsInput(let project, let detail, let terminal):
+            presentClaudeCard(ClaudeCard(id: UUID().uuidString, source: .terminal(terminal), kind: .needsInput,
+                                         title: "Claude Code attend votre réponse", detail: detail, project: project))
+        case .permission:
+            if Preferences.bool(Preferences.Key.hapticFeedback) {
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            }
+            // Shown by `baseCompact` for as long as it waits.
+            recomputeCompact()
+        }
     }
 
     private func claudeDesktopEvent(_ event: ClaudeDesktopWatcher.Event, fromBanner: Bool) {
@@ -545,7 +589,39 @@ final class NotchViewModel: ObservableObject {
                 transient = nil
                 recomputeCompact()
             }
+        case .terminal(let terminal):
+            // A permission is answered in the island; anything else goes back to the terminal.
+            if card.kind == .permission {
+                open(tab: .claude)
+                return
+            }
+            terminal.activate()
+            transientTask?.cancel()
+            if !showNextClaudeCard() {
+                transient = nil
+                recomputeCompact()
+            }
         }
+    }
+
+    // MARK: - Eyedropper
+
+    /// Picks a colour on screen. The island first gets out of the way if it is open.
+    func pickColor() {
+        guard !lock.isLocked, !colorPicker.isPicking else { return }
+        if status == .open {
+            close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in self?.colorPicker.pick() }
+        } else {
+            colorPicker.pick()
+        }
+    }
+
+    private func colorPicked(_ picked: ColorPickerService.Picked) {
+        if Preferences.bool(Preferences.Key.hapticFeedback) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
+        showTransient(.colorPicked(picked), for: 2.8, holdWhileHovered: true)
     }
 
     // MARK: - Quick note
@@ -615,15 +691,31 @@ final class NotchViewModel: ObservableObject {
 
     // MARK: - Drag & drop
 
+    /// Files can also go to Claude (its tab is shown and Claude is set up).
+    var claudeTakesDrops: Bool { visibleTabs.contains(.claude) }
+
     func setDropTargeted(_ targeted: Bool) {
         guard targeted != isDropTargeted else { return }
-        isDropTargeted = targeted
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) { isDropTargeted = targeted }
         if targeted {
             if Preferences.bool(Preferences.Key.hapticFeedback) {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             }
-            open(tab: .shelf)
+            // With Claude around, the island offers both destinations (see DropChooser).
+            open(tab: claudeTakesDrops ? nil : .shelf)
         }
+    }
+
+    func setDropTarget(_ target: DropTarget) {
+        guard claudeTakesDrops, target != dropTarget else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.72)) { dropTarget = target }
+        if Preferences.bool(Preferences.Key.hapticFeedback) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+    }
+
+    func setDragItemCount(_ count: Int) {
+        if dragItemCount != count { dragItemCount = count }
     }
 
     /// Files are being dragged in another app: the closed island shows a drop invitation.
@@ -636,9 +728,27 @@ final class NotchViewModel: ObservableObject {
     }
 
     func handleDrop(_ urls: [URL]) -> Bool {
+        if claudeTakesDrops && dropTarget == .claude {
+            return giveToClaude(urls)
+        }
         let added = shelf.add(urls)
         withAnimation(.snappy) { tab = .shelf }
         return added
+    }
+
+    /// Hands files to Claude: they wait in its composer, which takes the keyboard for the
+    /// question. (Also used by the shelf's "Demander à Claude".)
+    @discardableResult
+    func giveToClaude(_ urls: [URL]) -> Bool {
+        let added = claude.attach(urls)
+        if status != .open { open(tab: .claude) } else { withAnimation(.islandOpen) { tab = .claude } }
+        claudeComposerPending = true
+        let count = claude.attachments.count
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: count == 1 ? "Fichier joint pour Claude" : "\(count) fichiers joints pour Claude",
+            .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
+        return added > 0
     }
 
     // MARK: - Live activities
@@ -671,6 +781,20 @@ final class NotchViewModel: ObservableObject {
             .store(in: &cancellables)
         notifications.setEnabled(Preferences.bool(Preferences.Key.notifications))
         updateClaudeDesktop()
+
+        // Adjusting the island's bottom edge: show an activity meanwhile, to judge the fit.
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .map { _ in UserDefaults.standard.object(forKey: Preferences.Key.notchBottomPixels) as? Int ?? 2 }
+            .removeDuplicates()
+            .dropFirst()
+            .debounce(for: .milliseconds(200), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.status != .open else { return }
+                if self.compact == .idle {
+                    self.showTransient(.volume(level: self.volume.level, muted: self.volume.isMuted), for: 2.5)
+                }
+            }
+            .store(in: &cancellables)
         claudeDesktop.onEvent = { [weak self] event in self?.claudeDesktopEvent(event, fromBanner: false) }
         notifications.onClaudeDesktop = { [weak self] event in self?.claudeDesktopEvent(event, fromBanner: true) }
 
@@ -682,6 +806,17 @@ final class NotchViewModel: ObservableObject {
             .sink { [weak self] _ in DispatchQueue.main.async { self?.recomputeCompact() } }
             .store(in: &cancellables)
         claude.onAttention = { [weak self] attention in self?.claudeAttention(attention) }
+
+        claudeCode.onEvent = { [weak self] event in self?.claudeCodeEvent(event) }
+        claudeCode.$pending.map(\.count).removeDuplicates()
+            .combineLatest(claudeCode.$working.map(\.isEmpty).removeDuplicates())
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.recomputeCompact() } }
+            .store(in: &cancellables)
+        // The app moved since the hooks were installed: point them at this copy.
+        if Preferences.bool(Preferences.Key.claudeCodeEnabled), !ClaudeCodeBridge.isCurrent() {
+            try? ClaudeCodeBridge.install()
+        }
 
         // Theme changes can resize the island or hide the current tab.
         themeStore.$theme
@@ -787,6 +922,8 @@ final class NotchViewModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
+        colorPicker.onPicked = { [weak self] picked in self?.colorPicked(picked) }
+
         calendar.onUpcoming = { [weak self] event in
             self?.showTransient(.event(title: event.title, start: event.start, color: event.color), for: 6)
         }
@@ -872,9 +1009,18 @@ final class NotchViewModel: ObservableObject {
             return .claudeCard(ClaudeCard(id: "permission-\(request.id)", source: .islet, kind: .permission,
                                           title: request.title, detail: request.reason ?? request.detail, project: nil))
         }
+        if let pending = claudeCode.pending.first, status != .open {
+            return .claudeCard(ClaudeCard(id: "cli-\(pending.id)", source: .terminal(pending.terminal), kind: .permission,
+                                          title: pending.request.title, detail: pending.request.reason ?? pending.request.detail,
+                                          project: pending.project))
+        }
         if timer.isActive { return .timer }
         if claude.isBusy && status != .open { return .claudeWorking }
         if media.isPlaying && media.track != nil && Preferences.bool(Preferences.Key.showMedia) { return .media }
+        // Claude Code at work in a terminal: below the music, which matters more.
+        if !claudeCode.working.isEmpty && status != .open && Preferences.bool(Preferences.Key.claudeCodeActivity) {
+            return .claudeWorking
+        }
         return .idle
     }
 
@@ -902,6 +1048,17 @@ struct ClaudeCard: Equatable {
         case islet
         /// Claude Desktop, with the link to the conversation when known.
         case desktop(URL?)
+        /// Claude Code, in this terminal or IDE.
+        case terminal(ClaudeCodeBridge.Terminal)
+    }
+
+    /// A click opens the island's Claude tab (rather than another app).
+    var opensClaudeTab: Bool {
+        switch source {
+        case .islet: true
+        case .terminal: kind == .permission
+        case .desktop: false
+        }
     }
     enum Kind: Equatable { case finished, needsInput, permission }
 
@@ -933,6 +1090,12 @@ extension NotchViewModel {
     }
 
     func debugSetNotch(_ metrics: NotchMetrics) { notch = metrics }
+
+    func debugSetDrop(targeted: Bool, target: DropTarget, count: Int) {
+        isDropTargeted = targeted
+        dropTarget = target
+        dragItemCount = count
+    }
 
     func debugStartTimer(_ seconds: TimeInterval, remaining: TimeInterval) {
         timer.start(remaining)

@@ -40,6 +40,10 @@ final class NotchWindowController {
     private var scrollAccumulation: CGSize = .zero
     private var scrollGestureConsumed = false
     private var scrollGestureStartedInHeader = false
+    private var scrollGestureStartedOverPlayer = false
+    private var scrollGestureStartedOverCalendar = false
+    /// A two-finger swipe is turning the calendar's weeks (follows the fingers until release).
+    private var calendarSwipeActive = false
 
     init(viewModel: NotchViewModel) {
         self.viewModel = viewModel
@@ -299,8 +303,13 @@ final class NotchWindowController {
         let started = Date()
         while !Task.isCancelled, NSEvent.pressedMouseButtons & 1 != 0 {
             if fileDragActive {
-                setFileDragInZone(dropZone().contains(NSEvent.mouseLocation))
-                try? await Task.sleep(for: .milliseconds(50))
+                let mouse = NSEvent.mouseLocation
+                setFileDragInZone(dropZone().contains(mouse))
+                if fileDragInZone {
+                    // Left half: the shelf; right half: Claude (see DropChooser).
+                    viewModel.setDropTarget(mouse.x < viewModel.notch.centerX ? .shelf : .claude)
+                }
+                try? await Task.sleep(for: .milliseconds(40))
             } else {
                 if pasteboard.changeCount != baseline && FileDrag.carriesFiles(pasteboard) {
                     beginFileDrag()
@@ -323,6 +332,7 @@ final class NotchWindowController {
         fileDragActive = true
         fileDragInZone = false
         fileDropDelivered = false
+        viewModel.setDragItemCount(FileDrag.urls(on: NSPasteboard(name: .drag)).count)
         // The panel lives in the lock-screen space, which never takes drops: let drags
         // through it to the catcher underneath.
         panel.ignoresMouseEvents = true
@@ -458,41 +468,91 @@ final class NotchWindowController {
         if event.phase == .began || event.phase == .mayBegin {
             scrollAccumulation = .zero
             scrollGestureConsumed = false
+            scrollGestureStartedOverPlayer = false
+            scrollGestureStartedOverCalendar = false
+            calendarSwipeActive = false
             if let rect = islandRectOnScreen() {
+                let mouse = NSEvent.mouseLocation
                 let headerBottom = rect.maxY - viewModel.notch.size.height - 6
-                scrollGestureStartedInHeader = NSEvent.mouseLocation.y >= headerBottom
+                scrollGestureStartedInHeader = mouse.y >= headerBottom
+                if viewModel.status == .open, viewModel.tab == .home, !scrollGestureStartedInHeader {
+                    // The player's column on the home page (see HomeView): flare + padding.
+                    let playerMinX = rect.minX + 14 + 20
+                    let playerWidth = ((viewModel.openWidth - 40 - 33) * 0.58).rounded()
+                    scrollGestureStartedOverPlayer = mouse.x >= playerMinX && mouse.x <= playerMinX + playerWidth
+                    // Past the divider: the calendar's column.
+                    scrollGestureStartedOverCalendar = mouse.x > playerMinX + playerWidth + 16 && mouse.x < rect.maxX - 14 - 12
+                }
             }
         }
         if event.momentumPhase != [] { return scrollGestureConsumed }
         if event.phase == .ended || event.phase == .cancelled {
+            viewModel.mediaSwipe.release()
+            if calendarSwipeActive {
+                // Far enough (a third of a week's width): the page turns; otherwise it settles.
+                let dx = scrollAccumulation.width
+                if event.phase == .ended && abs(dx) > max(viewModel.weekPager.width * 0.3, 50) {
+                    viewModel.weekPager.go(dx < 0 ? 1 : -1)
+                } else {
+                    viewModel.weekPager.release()
+                }
+                calendarSwipeActive = false
+            }
             defer { scrollGestureConsumed = false }
             return scrollGestureConsumed
         }
-        guard !scrollGestureConsumed else { return true }
 
         // Normalise so that positive = fingers moving down / right, whatever "natural scrolling" says.
         let sign: CGFloat = event.inverted ? 1 : -1
+        if calendarSwipeActive {
+            // The week follows the fingers for the whole gesture.
+            scrollAccumulation.width += event.deltaX * sign
+            viewModel.weekPager.track(scrollAccumulation.width)
+            return true
+        }
+        guard !scrollGestureConsumed else { return true }
         scrollAccumulation.width += event.deltaX * sign
         scrollAccumulation.height += event.deltaY * sign
 
         let dx = scrollAccumulation.width, dy = scrollAccumulation.height
+        let horizontal = abs(dx) > abs(dy) * 1.5
         switch viewModel.status {
         case .closed, .peeking:
             if dy > 18 && abs(dy) > abs(dx) {
+                viewModel.mediaSwipe.release()
                 viewModel.open()
                 scrollGestureConsumed = true
-            } else if abs(dx) > 40 && abs(dx) > abs(dy) * 1.5, viewModel.media.track != nil {
-                dx < 0 ? viewModel.media.next() : viewModel.media.previous()
-                viewModel.flashSkip(forward: dx < 0)
-                scrollGestureConsumed = true
+            } else if viewModel.media.track != nil, horizontal {
+                trackMediaSwipe(dx, threshold: 40, limit: 10)
             }
         case .open:
             if scrollGestureStartedInHeader && dy < -18 && abs(dy) > abs(dx) {
                 Self.log.notice("Close: swipe up")
                 viewModel.close()
                 scrollGestureConsumed = true
+            } else if scrollGestureStartedOverPlayer, viewModel.media.track != nil, horizontal {
+                trackMediaSwipe(dx, threshold: 56, limit: 22)
+            } else if scrollGestureStartedOverCalendar, horizontal, abs(dx) > 6, !viewModel.weekPager.isTurning {
+                calendarSwipeActive = true
+                scrollGestureConsumed = true
+                viewModel.weekPager.track(dx)
             }
         }
         return scrollGestureConsumed
+    }
+
+    /// Two fingers sideways on the player: it follows the fingers, then skips once far
+    /// enough (left: next, right: previous), with a tick.
+    private func trackMediaSwipe(_ dx: CGFloat, threshold: CGFloat, limit: CGFloat) {
+        viewModel.mediaSwipe.track(dx, limit: limit)
+        guard abs(dx) > threshold else { return }
+        let forward = dx < 0
+        forward ? viewModel.media.next() : viewModel.media.previous()
+        viewModel.flashSkip(forward: forward)
+        if Preferences.bool(Preferences.Key.hapticFeedback) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
+        viewModel.mediaSwipe.release()
+        scrollGestureConsumed = true
     }
 }

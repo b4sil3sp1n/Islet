@@ -13,6 +13,12 @@ struct ExpandedView: View {
                 .frame(height: notch.height)
 
             ZStack {
+                if vm.isDropTargeted && vm.claudeTakesDrops {
+                    DropChooser(target: vm.dropTarget, count: vm.dragItemCount)
+                        .transition(.asymmetric(insertion: .islandContent(anchor: .top).animation(.spring(response: 0.36, dampingFraction: 0.8)),
+                                                removal: .opacity.animation(.easeOut(duration: 0.14))))
+                        .zIndex(1)
+                } else {
                 switch vm.tab {
                 case .home:
                     HomeView(vm: vm)
@@ -27,14 +33,19 @@ struct ExpandedView: View {
                     NotesView(vm: vm, store: vm.notes)
                         .transition(Self.page(.islandSlide(.trailing)))
                 case .shelf:
-                    ShelfView(shelf: vm.shelf, isTargeted: vm.isDropTargeted)
+                    ShelfView(shelf: vm.shelf, isTargeted: vm.isDropTargeted,
+                              askClaude: vm.claudeTakesDrops ? { vm.giveToClaude($0) } : nil)
                         .transition(Self.page(.islandSlide(.trailing)))
                 case .capture:
                     CaptureView(vm: vm, capture: vm.capture, shelf: vm.shelf)
                         .transition(Self.page(.islandSlide(.trailing)))
                 case .claude:
-                    ClaudeView(vm: vm, claude: vm.claude)
+                    ClaudeView(vm: vm, claude: vm.claude, code: vm.claudeCode)
                         .transition(Self.page(.islandSlide(.trailing)))
+                case .controls:
+                    ControlsView(vm: vm, volume: vm.volume, brightness: vm.brightness, picker: vm.colorPicker)
+                        .transition(Self.page(.islandSlide(.trailing)))
+                }
                 }
             }
             .padding(.top, 10)
@@ -69,17 +80,23 @@ private struct HeaderView: View {
 
     var body: some View {
         let notch = vm.notch.size.width
-        // Room left of the camera (content is inset by 20 pt on each side).
-        let tabBudget = (vm.openWidth - 40 - notch) / 2 - 10
+        // From the island's left edge to the camera's: the tabs are centred in it, with at
+        // least `Self.tabMargin` on each side (content is inset by 20 pt, hence the offset).
+        let region = (vm.openWidth - notch) / 2
         HStack(spacing: 0) {
-            // Drops the selected tab's title rather than ever sliding under the camera.
+            // Ever more compact rather than ever sliding under the camera: the selected
+            // tab's title goes first, then the room around each icon.
             ViewThatFits(in: .horizontal) {
-                tabs(showTitle: true)
-                tabs(showTitle: false)
-                tabs(showTitle: false, tight: true)
+                tabs(showTitle: true, padding: 8)
+                tabs(showTitle: false, padding: 8)
+                tabs(showTitle: false, padding: 6)
+                tabs(showTitle: false, padding: 4.5)
+                tabs(showTitle: false, padding: 3, spacing: 1)
             }
-            .frame(maxWidth: tabBudget, alignment: .leading)
-            Spacer(minLength: notch + 20)
+            .frame(width: max(region - Self.tabMargin * 2, 0))
+            .frame(width: region)
+            .padding(.leading, -20)
+            Spacer(minLength: notch + 12)
             HStack(spacing: 10) {
                 if battery.hasBattery {
                     HStack(spacing: 5) {
@@ -100,11 +117,13 @@ private struct HeaderView: View {
         .padding(.top, 2)
     }
 
-    private func tabs(showTitle: Bool, tight: Bool = false) -> some View {
+    private static let tabMargin: CGFloat = 12
+
+    private func tabs(showTitle: Bool, padding: CGFloat, spacing: CGFloat = 2) -> some View {
         TabSwitcher(tab: $vm.tab, tabs: vm.visibleTabs, shelfCount: shelf.items.count, timerActive: timer.isActive,
                     unread: notifications.unreadCount, recording: capture.isRecording,
-                    claude: claude.permission != nil ? .waiting : (claude.isBusy ? .working : nil), showTitle: showTitle,
-                    itemPadding: tight ? 6 : 8)
+                    claude: claude.permission != nil || !vm.claudeCode.pending.isEmpty ? .waiting : (claude.isBusy ? .working : nil),
+                    showTitle: showTitle, itemPadding: padding, itemSpacing: spacing)
             .fixedSize()
     }
 }
@@ -140,12 +159,13 @@ private struct TabSwitcher: View {
     var claude: ClaudeDot?
     var showTitle: Bool
     var itemPadding: CGFloat = 8
+    var itemSpacing: CGFloat = 2
     @Environment(\.colorScheme) private var scheme
     @Environment(\.islandTheme) private var theme
     @Namespace private var selection
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: itemSpacing) {
             ForEach(tabs) { item in
                 let selected = tab == item
                 Button {
@@ -225,13 +245,13 @@ private struct HomeView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             // The player takes ~58 % of the width, whatever the island size.
-            MediaPlayerView(media: vm.media, volume: vm.volume, visible: vm.expandedVisible)
+            MediaPlayerView(media: vm.media, volume: vm.volume, swipe: vm.mediaSwipe, visible: vm.expandedVisible)
                 .frame(width: ((vm.openWidth - 40 - 33) * 0.58).rounded())
             Rectangle()
                 .fill(.primary.opacity(0.08))
                 .frame(width: 1)
                 .padding(.vertical, 6)
-            CalendarCardView(calendar: vm.calendar)
+            CalendarCardView(calendar: vm.calendar, pager: vm.weekPager)
         }
     }
 }

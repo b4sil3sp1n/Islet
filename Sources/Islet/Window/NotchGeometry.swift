@@ -6,6 +6,9 @@ struct NotchMetrics: Equatable {
     /// Horizontal center of the notch, in global screen coordinates.
     var centerX: CGFloat
     var hasHardwareNotch: Bool
+    /// How far the island reaches below `safeAreaInsets.top` (part of `size.height`), to
+    /// meet the hardware notch's bottom edge exactly. The resting island subtracts it.
+    var bottomAdjust: CGFloat = 0
 
     static let fallback = NotchMetrics(size: CGSize(width: 185, height: 32), centerX: 0, hasHardwareNotch: false)
 }
@@ -24,9 +27,19 @@ extension NSScreen {
         deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 
-    /// The hardware notch's rounded bottom sits slightly below `safeAreaInsets.top`, and its
-    /// anti-aliased edges bleed past the auxiliary areas: overscan so the island fully hides it.
-    static let notchOverscan = CGSize(width: 2, height: 2)
+    /// The hardware notch's anti-aliased sides bleed past the auxiliary areas: overscan its
+    /// width so the island fully hides them.
+    static let notchOverscan = CGSize(width: 2, height: 0)
+
+    /// The hardware notch ends below `safeAreaInsets.top`: macOS draws the menu bar 1 pt
+    /// taller (34 pt for a 33 pt inset) to cover it, and an island stopping at the inset
+    /// leaves a sliver of the notch showing underneath. The island reaches this many backing
+    /// pixels further down: 2 by default (1 pt on Retina, flush with the menu bar), fine-
+    /// tunable per Mac in Settings › Général › Écrans.
+    var notchBottomAdjust: CGFloat {
+        let pixels = UserDefaults.standard.object(forKey: Preferences.Key.notchBottomPixels) as? Int ?? 2
+        return CGFloat(min(max(pixels, -4), 8)) / max(backingScaleFactor, 1)
+    }
 
     var notchMetrics: NotchMetrics {
         if reportsNotch, let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea {
@@ -41,11 +54,11 @@ extension NSScreen {
                 hasHardwareNotch: true
             )
             NotchCache.store(metrics, for: self)
-            return metrics
+            return metrics.adjusted(by: notchBottomAdjust)
         }
         // Notch known from before (e.g. on the lock screen): keep its real size, otherwise
         // the island would shrink to a simulated notch and slide under the camera.
-        if let cached = NotchCache.metrics(for: self) { return cached }
+        if let cached = NotchCache.metrics(for: self) { return cached.adjusted(by: notchBottomAdjust) }
         // No notch: simulate a slim one, as tall as the menu bar.
         let menuBarHeight = frame.maxY - visibleFrame.maxY
         return NotchMetrics(
@@ -53,6 +66,15 @@ extension NSScreen {
             centerX: frame.midX,
             hasHardwareNotch: false
         )
+    }
+}
+
+private extension NotchMetrics {
+    func adjusted(by adjust: CGFloat) -> NotchMetrics {
+        var metrics = self
+        metrics.size.height += adjust
+        metrics.bottomAdjust = adjust
+        return metrics
     }
 }
 

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import OSLog
 import Combine
 import SwiftUI
@@ -14,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let audioDevices = AudioDeviceStore()
     private let appVolumes = AppVolumeService()
     private let hotKeys = HotKeyService()
+    private let pipetteHotKey = HotKeyService(id: 2)
+    private var pipetteItem: NSMenuItem?
     private var quickNoteItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
@@ -96,6 +99,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.applyQuickNoteShortcut() }
             .store(in: &cancellables)
+
+        applyPipetteShortcut()
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .map { _ in Preferences.bool(Preferences.Key.colorPickerShortcut) }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyPipetteShortcut() }
+            .store(in: &cancellables)
+    }
+
+    /// ⌃⌥C: the eyedropper, from any app.
+    private func applyPipetteShortcut() {
+        let on = Preferences.bool(Preferences.Key.colorPickerShortcut)
+        let ok = pipetteHotKey.register(keyCode: kVK_ANSI_C, modifiers: on ? UInt32(controlKey | optionKey) : nil) { [weak self] in
+            self?.viewModel.pickColor()
+        }
+        pipetteItem?.keyEquivalent = ok ? "c" : ""
+        pipetteItem?.keyEquivalentModifierMask = ok ? [.control, .option] : []
     }
 
     private func applyQuickNoteShortcut() {
@@ -124,6 +145,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let quickNote = makeItem("Nouvelle note", #selector(newQuickNote), key: "")
         menu.addItem(quickNote)
         quickNoteItem = quickNote
+        let pipette = makeItem("Pipette", #selector(pickColor), key: "")
+        menu.addItem(pipette)
+        pipetteItem = pipette
+        applyPipetteShortcut()
         menu.addItem(makeItem("Réglages…", #selector(showSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(makeItem("Quitter Islet", #selector(quit), key: "q"))
@@ -212,6 +237,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func newQuickNote() {
         viewModel.quickNote()
+    }
+
+    @objc private func pickColor() {
+        viewModel.pickColor()
     }
 
     @objc func showSettings() {

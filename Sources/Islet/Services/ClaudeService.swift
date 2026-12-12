@@ -115,6 +115,8 @@ final class ClaudeService: ObservableObject {
         let question: String
         /// Shown instead of the question when it carries a long text (clipboard actions).
         var label: String?
+        /// Files the user handed Claude with this question.
+        var attachments: [URL] = []
         var blocks: [Block] = []
         var state: State = .waiting
         /// Pages Claude read on the web to answer.
@@ -151,6 +153,9 @@ final class ClaudeService: ObservableObject {
     @Published private(set) var account: Account = .unknown
     @Published private(set) var exchanges: [Exchange] = []
     @Published private(set) var permission: PermissionRequest?
+    /// Files waiting to go with the next question (dropped on the island, or chosen).
+    @Published private(set) var attachments: [URL] = []
+    static let maxAttachments = 10
     /// Sign-in page, in case the browser didn't open by itself.
     @Published private(set) var loginURL: URL?
     /// Where Claude works: files are read and written relative to this folder.
@@ -312,20 +317,44 @@ final class ClaudeService: ObservableObject {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
+    // MARK: - Attachments
+
+    /// Adds files (or folders) for the next question. Returns how many were new.
+    @discardableResult
+    func attach(_ urls: [URL]) -> Int {
+        let fresh = urls.map(\.standardizedFileURL).filter { url in
+            !attachments.contains(url) && FileManager.default.fileExists(atPath: url.path)
+        }
+        let room = max(Self.maxAttachments - attachments.count, 0)
+        let added = Array(fresh.prefix(room))
+        guard !added.isEmpty else { return 0 }
+        withAnimation(ClaudeView.spring) { attachments += added }
+        return added.count
+    }
+
+    func detach(_ url: URL) {
+        withAnimation(ClaudeView.spring) { attachments.removeAll { $0 == url } }
+    }
+
     // MARK: - Questions
 
     func ask(_ rawQuestion: String, label: String? = nil) {
-        let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        var question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = label == nil ? attachments : []
+        // Files alone are a question too.
+        if question.isEmpty && !files.isEmpty {
+            question = files.count == 1 ? "Qu'est-ce que c'est ? Résume ce fichier." : "Qu'est-ce que c'est ? Résume ces fichiers."
+        }
         guard !question.isEmpty, !isBusy, account == .ready, let tool = executable else { return }
         idleTask?.cancel()
 
-        var prompt = question
+        var prompt = Self.withAttachments(question, files)
         // A stopped answer still settling in the tool, or other settings (model, actions):
         // start afresh, with the conversation so far as context.
         if session?.awaitingResult == true || session?.settings != Self.currentSettings() { endSession() }
         if session == nil || session?.isRunning != true {
             // A new tool process: it doesn't know the conversation so far.
-            prompt = Self.prompt(for: question, after: exchanges.filter { $0.state == .done }.suffix(4))
+            prompt = Self.prompt(for: Self.withAttachments(question, files), after: exchanges.filter { $0.state == .done }.suffix(4))
             guard startSession(tool) else {
                 var failed = Exchange(question: question, label: label)
                 failed.state = .failed("Impossible de lancer Claude Code.")
@@ -333,7 +362,8 @@ final class ClaudeService: ObservableObject {
                 return
             }
         }
-        let exchange = Exchange(question: question, label: label)
+        let exchange = Exchange(question: question, label: label, attachments: files)
+        if !files.isEmpty { withAnimation(ClaudeView.spring) { attachments.removeAll() } }
         currentID = exchange.id
         startedAt = Date()
         withAnimation(ClaudeView.spring) { exchanges.append(exchange) }
@@ -656,11 +686,30 @@ final class ClaudeService: ObservableObject {
     cite tes sources sous forme de liens Markdown. Après une action, résume en une ou deux phrases ce que tu as fait.
     """
 
+    /// The question, preceded by the paths of the files that come with it.
+    private static func withAttachments(_ question: String, _ files: [URL]) -> String {
+        guard !files.isEmpty else { return question }
+        let list = files.map { url -> String in
+            var isFolder: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
+            return "- \(url.path)\(isFolder.boolValue ? " (dossier)" : "")"
+        }.joined(separator: "\n")
+        return """
+        L'utilisateur t'a confié ces fichiers (lis-les avec tes outils avant de répondre ; ne les modifie que s'il le demande) :
+        \(list)
+
+        \(question)
+        """
+    }
+
     private static func prompt(for question: String, after history: ArraySlice<Exchange>) -> String {
         guard !history.isEmpty else { return question }
         var text = "Échanges précédents de cette conversation (pour contexte) :\n\n"
         for exchange in history {
             text += "Utilisateur : \(exchange.question.prefix(3000))\n"
+            if !exchange.attachments.isEmpty {
+                text += "Fichiers joints : \(exchange.attachments.map(\.path).joined(separator: ", ").prefix(1000))\n"
+            }
             let steps = exchange.steps.map { "[\($0.title) \($0.detail)]" }.joined(separator: " ")
             if !steps.isEmpty { text += "Actions de Claude : \(steps.prefix(600))\n" }
             text += "Claude : \(exchange.answer.prefix(3000))\n\n"
@@ -883,9 +932,22 @@ struct ToolDescription {
                          detail: target.isEmpty ? string("pattern") : ClaudeService.displayPath(URL(fileURLWithPath: target)),
                          preview: nil, reason: nil, input: data)
         default:
-            let summary = input.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n")
-            return .init(id: id, tool: tool, symbol: "wrench.and.screwdriver", title: "Utiliser \(tool)",
-                         detail: String(summary.prefix(200)), preview: nil, reason: nil, input: data)
+            // Another tool (an MCP server's, a newer one): a readable name, and its most
+            // telling text field rather than a dump of its input.
+            var name = tool
+            if tool.hasPrefix("mcp__") {
+                let parts = tool.dropFirst(5).components(separatedBy: "__")
+                name = parts.count >= 2 ? "\(parts.dropFirst().joined(separator: " ")) (\(parts[0]))" : String(tool.dropFirst(5))
+            }
+            name = name.replacingOccurrences(of: "_", with: " ")
+            let keys = ["description", "command", "query", "url", "path", "file_path", "prompt", "pattern", "title", "name"]
+            let detail = keys.lazy.compactMap { input[$0] as? String }.first { !$0.isEmpty }
+                ?? input.compactMap { key, value in
+                    (value as? String).map { "\(key) : \($0)" } ?? (value as? NSNumber).map { "\(key) : \($0)" }
+                }.sorted().joined(separator: " · ")
+            return .init(id: id, tool: tool, symbol: "wrench.and.screwdriver", title: "Utiliser \(name)",
+                         detail: String(detail.replacingOccurrences(of: "\n", with: " ").prefix(200)),
+                         preview: nil, reason: nil, input: data)
         }
     }
 }
@@ -1146,6 +1208,11 @@ private final class AgentSession: @unchecked Sendable {
 #if DEBUG
 extension ClaudeService {
     /// README / snapshot helper: a signed-in account and a finished conversation.
+    func debugInjectAttachments(_ urls: [URL]) {
+        account = .ready
+        attachments = urls
+    }
+
     func debugInject(_ exchanges: [(question: String, label: String?, answer: String)]) {
         account = .ready
         self.exchanges = exchanges.map {

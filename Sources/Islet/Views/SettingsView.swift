@@ -61,7 +61,9 @@ private struct GeneralPane: View {
     @AppStorage(Preferences.Key.swipeGestures) private var swipeGestures = true
     @AppStorage(Preferences.Key.showOnScreensWithoutNotch) private var showWithoutNotch = true
     @AppStorage(Preferences.Key.showOnLockScreen) private var showOnLockScreen = true
+    @AppStorage(Preferences.Key.notchBottomPixels) private var notchBottomPixels = 2
     @AppStorage(Preferences.Key.quickNoteShortcut) private var quickNoteShortcut = QuickNoteShortcut.controlOptionN
+    @AppStorage(Preferences.Key.colorPickerShortcut) private var colorPickerShortcut = true
 
     @AppStorage(Preferences.Key.autoCheckUpdates) private var autoCheckUpdates = true
     @EnvironmentObject private var updater: UpdateService
@@ -128,7 +130,7 @@ private struct GeneralPane: View {
             } header: {
                 Text("Interactions")
             } footer: {
-                Text("Balayez vers le bas sur l'encoche pour l'ouvrir, vers le haut pour la fermer, à gauche ou à droite pour changer de morceau. Un clic en dehors de l'île la referme.")
+                Text("Balayez vers le bas sur l'encoche pour l'ouvrir, vers le haut pour la fermer. À deux doigts vers la gauche ou la droite : sur l'encoche ou le lecteur pour changer de morceau, sur le calendrier pour changer de semaine. Un clic en dehors de l'île la referme.")
             }
 
             Section {
@@ -143,12 +145,24 @@ private struct GeneralPane: View {
             }
 
             Section {
+                Toggle("Raccourci pipette ⌃⌥C", isOn: $colorPickerShortcut)
+            } header: {
+                Text("Pipette")
+            } footer: {
+                Text("Choisissez une couleur n'importe où à l'écran avec la loupe de macOS ; elle est copiée (HEX, RGB ou HSL, au choix dans l'onglet Contrôles). Aucune autorisation n'est nécessaire : macOS ne transmet à Islet que la couleur cliquée.")
+            }
+
+            Section {
                 Toggle("Afficher sur les Mac sans encoche", isOn: $showWithoutNotch)
                 Toggle("Afficher sur l'écran verrouillé", isOn: $showOnLockScreen)
+                Stepper(value: $notchBottomPixels, in: -4...8) {
+                    LabeledContent("Bas de l'île", value: notchBottomPixels == 0 ? "aligné sur macOS"
+                                   : String(format: "%+d pixel%@", notchBottomPixels, abs(notchBottomPixels) > 1 ? "s" : ""))
+                }
             } header: {
                 Text("Écrans")
             } footer: {
-                Text("L'affichage sur l'écran verrouillé utilise une interface système privée (SkyLight) et prend effet au prochain lancement.")
+                Text("« Bas de l'île » ajuste au pixel près le bord inférieur de l'île fermée sur celui de l'encoche (selon le modèle et la résolution choisie, l'encoche peut finir entre deux pixels) : l'île montre une activité à chaque réglage, augmentez si un fin liseré de l'encoche dépasse dessous, diminuez si l'île déborde. L'affichage sur l'écran verrouillé utilise une interface système privée (SkyLight) et prend effet au prochain lancement.")
             }
         }
     }
@@ -420,6 +434,7 @@ private struct TabOrderRow: View {
         case .shelf: Preferences.Key.showShelfTab
         case .capture: Preferences.Key.showCaptureTab
         case .claude: Preferences.Key.showClaudeTab
+        case .controls: Preferences.Key.showControlsTab
         }
     }
 
@@ -485,6 +500,7 @@ private struct TabOrderRow: View {
         case .shelf: .teal
         case .capture: .purple
         case .claude: Color(red: 0.85, green: 0.47, blue: 0.34)
+        case .controls: .gray
         }
     }
 }
@@ -645,6 +661,7 @@ struct ThemePreview: View {
 private struct ActivitiesPane: View {
     @AppStorage(Preferences.Key.showMedia) private var showMedia = true
     @AppStorage(Preferences.Key.showTrackPeek) private var showTrackPeek = true
+    @AppStorage(Preferences.Key.otherPlayers) private var otherPlayers = true
     @AppStorage(Preferences.Key.showVolumeHUD) private var showVolume = true
     @AppStorage(Preferences.Key.showBattery) private var showBattery = true
     @AppStorage(Preferences.Key.showAudioDevice) private var showAudioDevice = true
@@ -656,10 +673,12 @@ private struct ActivitiesPane: View {
                 Toggle("Lecture en cours", isOn: $showMedia)
                 Toggle("Aperçu du titre au changement de morceau", isOn: $showTrackPeek)
                     .disabled(!showMedia)
+                Toggle("Autres lecteurs (Deezer, YouTube, navigateurs…)", isOn: $otherPlayers)
+                    .disabled(!showMedia)
             } header: {
                 Text("Musique")
             } footer: {
-                Text("Musique et Spotify. La pochette et les commandes demandent l'autorisation « Automatisation » au premier usage.")
+                Text("Musique et Spotify demandent l'autorisation « Automatisation » au premier usage. Les autres lecteurs (Deezer, YouTube ou SoundCloud dans Safari, Chrome, Arc…, VLC, Podcasts) passent par le « En cours de lecture » de macOS, sans autorisation : un petit assistant système (perl) le lit pour Islet, sans réseau ni écriture.")
             }
 
             Section("Système") {
@@ -710,8 +729,50 @@ private struct NotificationsPane: View {
             } footer: {
                 Text("Quand Claude Desktop termine une tâche ou attend votre réponse, l'île l'annonce ; un clic ouvre la conversation. Les bannières de Claude sont alors retirées dès leur arrivée (Accessibilité requise). Les tâches Claude Code sont aussi repérées sans bannière, via les sessions enregistrées par Claude Desktop sur ce Mac, lues localement et gardées en mémoire.")
             }
+
+            ClaudeCodeSection()
         }
         .onAppear { accessibilityGranted = AXIsProcessTrusted() }
+    }
+}
+
+// MARK: - Claude Code
+
+private struct ClaudeCodeSection: View {
+    @AppStorage(Preferences.Key.claudeCodeEnabled) private var enabled = false
+    @AppStorage(Preferences.Key.claudeCodeApprovals) private var approvals = true
+    @AppStorage(Preferences.Key.claudeCodeActivity) private var activity = true
+    @State private var error: String?
+
+    var body: some View {
+        Section {
+            Toggle("Relier Claude Code à l'île", isOn: Binding(get: { enabled }, set: setEnabled))
+            Toggle("Répondre aux demandes d'autorisation dans l'île", isOn: $approvals)
+                .disabled(!enabled)
+            Toggle("Montrer quand Claude Code travaille", isOn: $activity)
+                .disabled(!enabled)
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Claude Code (terminal et IDE)")
+        } footer: {
+            Text("Pour Claude Code lancé dans un terminal ou un IDE (Terminal, iTerm, Warp, VS Code, JetBrains…) : l'île annonce la fin d'une tâche, signale quand Claude attend, et vous laisse autoriser ou refuser ses actions sans changer de fenêtre ; sans réponse, la question passe au terminal. Islet ajoute pour cela des « hooks » à ~/.claude/settings.json (une copie de l'original est gardée à côté) ; ils parlent à Islet par un canal local réservé à votre compte et ne font rien quand Islet est fermé. Désactivez pour les retirer. Effet aux prochaines sessions de Claude Code.")
+        }
+        .onAppear {
+            // Reflects the file, in case the hooks were removed by hand.
+            if enabled && !ClaudeCodeBridge.isInstalled() { enabled = false }
+        }
+    }
+
+    private func setEnabled(_ on: Bool) {
+        do {
+            if on { try ClaudeCodeBridge.install() } else { try ClaudeCodeBridge.uninstall() }
+            error = nil
+            enabled = on
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 

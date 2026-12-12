@@ -44,7 +44,10 @@ enum DebugSnapshot {
             ("31-recording-hover", .peeking, .recording(started: Date().addingTimeInterval(-47)), .home),
             ("32-captured", .closed, .captured(id: demoCapture.id), .home),
             ("33-open-capture", .open, .idle, .capture),
+            ("34-open-controls", .open, .idle, .controls),
+            ("35-color-picked", .closed, .colorPicked(.init(id: UUID(), red: 0.98, green: 0.45, blue: 0.62)), .home),
         ]
+        vm.colorPicker.debugInject([(0.98, 0.45, 0.62), (0.2, 0.55, 0.95), (0.13, 0.78, 0.5), (0.99, 0.8, 0.2), (0.1, 0.1, 0.12)])
         vm.capture.debugInject(demoCapture)
         vm.notifications.debugInject([
             .init(bundleID: "com.apple.MobileSMS", appName: "Messages", title: "Léa", subtitle: "",
@@ -74,6 +77,30 @@ enum DebugSnapshot {
                 try? png.write(to: directory.appendingPathComponent("\(name).png"))
             }
         }
+        // Calendar on the next week (navigation capsule with "Aujourd'hui", busy-day dots).
+        vm.calendar.shiftWeek(1)
+        vm.calendar.debugInject([
+            .init(id: "a", title: "Soutenance projet", start: Date().addingTimeInterval(7 * 86400), end: Date().addingTimeInterval(7 * 86400 + 3600),
+                  isAllDay: false, color: .systemOrange, location: "B204"),
+            .init(id: "b", title: "Sport", start: Date().addingTimeInterval(9 * 86400), end: Date().addingTimeInterval(9 * 86400 + 3600),
+                  isAllDay: false, color: .systemGreen, location: nil),
+        ])
+        vm.debugForce(status: .open, compact: .media, tab: .home)
+        render(vm, name: "39-calendar-next-week", into: directory)
+
+        // Files dragged over the open island, then handed to Claude.
+        for (name, target) in [("36-drop-shelf", NotchViewModel.DropTarget.shelf), ("37-drop-claude", .claude)] {
+            vm.debugForce(status: .open, compact: .idle, tab: .home)
+            vm.debugSetDrop(targeted: true, target: target, count: 2)
+            render(vm, name: name, into: directory)
+        }
+        vm.debugSetDrop(targeted: false, target: .shelf, count: 0)
+        vm.claude.debugInjectAttachments([URL(fileURLWithPath: "/Users/demo/Documents/Rapport de stage.pdf"),
+                                          URL(fileURLWithPath: "/Users/demo/Desktop/maquette.png")])
+        vm.debugForce(status: .open, compact: .idle, tab: .claude)
+        render(vm, name: "38-claude-attachments", into: directory)
+        vm.claude.debugInjectAttachments([])
+
         let cards = ImageRenderer(content: NotificationsView.debugCards(vm.notifications))
         cards.scale = 2
         if let image = cards.nsImage, let tiff = image.tiffRepresentation,
@@ -205,6 +232,22 @@ enum DebugSnapshot {
     private static let demoCapture = ScreenCaptureService.Capture(
         url: URL(fileURLWithPath: "/tmp/Capture d’écran 2026-12-10 à 14.32.05.png"),
         thumbnail: demoScreenshot(), isVideo: false, date: Date())
+
+    private static func render(_ vm: NotchViewModel, name: String, into directory: URL) {
+        let view = ZStack(alignment: .top) {
+            LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.62), Color(red: 0.75, green: 0.55, blue: 0.6)],
+                           startPoint: .top, endPoint: .bottom)
+            Rectangle().fill(.ultraThinMaterial).frame(height: 32)
+            NotchRootView(vm: vm)
+        }
+        .frame(width: 820, height: vm.status == .open ? 340 : 110)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: directory.appendingPathComponent("\(name).png"))
+        }
+    }
 
     private static func demoScreenshot() -> NSImage {
         let image = NSImage(size: NSSize(width: 480, height: 300))

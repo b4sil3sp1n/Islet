@@ -6,6 +6,8 @@ import SwiftUI
 struct ClaudeView: View {
     @ObservedObject var vm: NotchViewModel
     @ObservedObject var claude: ClaudeService
+    /// Claude Code in a terminal or an IDE: its permission requests come first.
+    @ObservedObject var code: ClaudeCodeBridge
     @AppStorage(Preferences.Key.claudeModel) private var model = ClaudeService.Model.opus
 
     @State private var draft = ""
@@ -20,6 +22,10 @@ struct ClaudeView: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            if let request = code.pending.first {
+                ClaudeCodePermissionView(permission: request, queued: code.pending.count - 1, glass: glass, code: code)
+                    .transition(.islandContent(anchor: .center))
+            } else {
             switch claude.account {
             case .ready:
                 header
@@ -36,11 +42,17 @@ struct ClaudeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.islandContent(anchor: .center))
             }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(Self.spring, value: code.pending.first?.id)
         .animation(Self.spring, value: claude.account)
         .animation(Self.spring, value: claude.exchanges.isEmpty)
-        .onAppear { claude.refreshStatus() }
+        .onAppear {
+            claude.refreshStatus()
+            focusIfAsked()
+        }
+        .onChange(of: vm.claudeComposerPending) { _, _ in focusIfAsked() }
         .onDisappear { stopTyping() }
         .onChange(of: vm.isComposing) { _, composing in
             if !composing { fieldFocused = false }
@@ -117,10 +129,22 @@ struct ClaudeView: View {
     }
 
     private var composer: some View {
-        let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let placeholder = claude.exchanges.isEmpty ? "Demandez, ou faites faire quelque chose à Claude…" : "Une autre demande…"
-        return IslandGlassGroup(spacing: 8) {
+        let hasFiles = !claude.attachments.isEmpty
+        let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasFiles
+        let placeholder = hasFiles
+            ? (claude.attachments.count == 1 ? "Que voulez-vous savoir sur ce fichier ?" : "Que voulez-vous savoir sur ces fichiers ?")
+            : (claude.exchanges.isEmpty ? "Demandez, ou faites faire quelque chose à Claude…" : "Une autre demande…")
+        return VStack(alignment: .leading, spacing: 7) {
+            if hasFiles {
+                AttachmentTray(claude: claude)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)),
+                                            removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom))))
+            }
+            IslandGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
+                AttachButton(enabled: claude.attachments.count < ClaudeService.maxAttachments) { chooseFiles() }
+                    .islandGlassID("attach", in: glass)
+
                 if SnapshotMode.isActive {
                     // ImageRenderer can't draw a text field.
                     Text(placeholder)
@@ -168,8 +192,41 @@ struct ClaudeView: View {
                 .frame(width: 36, height: 36)
                 .islandGlassID("action", in: glass)
             }
+            }
         }
         .animation(Self.quick, value: claude.isBusy)
+        .animation(Self.spring, value: hasFiles)
+    }
+
+    /// The paperclip: the keyboard- and VoiceOver-friendly way to hand Claude files.
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Joindre"
+        panel.message = "Fichiers à confier à Claude"
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in
+                claude.attach(urls)
+                startTyping()
+            }
+        }
+    }
+
+    /// Files were just dropped for Claude: the field takes the keyboard for the question.
+    private func focusIfAsked() {
+        guard vm.claudeComposerPending else { return }
+        vm.claudeComposerPending = false
+        guard claude.account == .ready else { return }
+        Task { @MainActor in
+            // After the tab's entrance and the island's stretch.
+            try? await Task.sleep(for: .milliseconds(380))
+            startTyping()
+        }
     }
 
     private func startTyping() {
@@ -188,7 +245,7 @@ struct ClaudeView: View {
 
     private func send() {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !claude.isBusy else { return }
+        guard !question.isEmpty || !claude.attachments.isEmpty, !claude.isBusy else { return }
         draft = ""
         claude.ask(question)
     }
@@ -603,6 +660,21 @@ private struct ExchangeView: View {
                     .offset(y: appeared ? 0 : 18)
                     .blur(radius: appeared ? 0 : 4)
                     .opacity(appeared ? 1 : 0)
+            }
+            if !exchange.attachments.isEmpty {
+                HStack(spacing: 5) {
+                    Spacer(minLength: 80)
+                    ForEach(exchange.attachments.prefix(4), id: \.self) { url in
+                        AttachmentChip(url: url, compact: true)
+                    }
+                    if exchange.attachments.count > 4 {
+                        Text("+\(exchange.attachments.count - 4)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.5))
+                    }
+                }
+                .opacity(appeared ? 1 : 0)
+                .offset(y: appeared ? 0 : 12)
             }
 
             // The answer, on the left.
@@ -1557,5 +1629,181 @@ private struct AccentPillStyle: ButtonStyle {
             .background(Capsule().fill(ClaudeView.tint))
             .scaleEffect(configuration.isPressed ? 0.93 : 1)
             .animation(.spring(response: 0.22, dampingFraction: 0.6), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Attachments
+
+/// Files waiting to go with the next question. They drop in from the notch.
+private struct AttachmentTray: View {
+    @ObservedObject var claude: ClaudeService
+
+    var body: some View {
+        HorizontalScroll {
+            HStack(spacing: 6) {
+                ForEach(claude.attachments, id: \.self) { url in
+                    AttachmentChip(url: url) { claude.detach(url) }
+                        .transition(.asymmetric(
+                            insertion: .modifier(active: DropInModifier(progress: 0), identity: DropInModifier(progress: 1)),
+                            removal: .scale(scale: 0.6).combined(with: .opacity)))
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 1)
+        }
+        .frame(height: 28)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(claude.attachments.count == 1 ? "1 fichier joint" : "\(claude.attachments.count) fichiers joints")
+    }
+}
+
+/// Falls a little and lands with a bounce.
+private struct DropInModifier: ViewModifier {
+    var progress: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(0.7 + 0.3 * progress)
+            .offset(y: -22 * (1 - progress))
+            .blur(radius: 3 * (1 - progress))
+            .opacity(Double(progress))
+    }
+}
+
+struct AttachmentChip: View {
+    var url: URL
+    var compact = false
+    var onRemove: (() -> Void)?
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                .resizable()
+                .frame(width: compact ? 13 : 16, height: compact ? 13 : 16)
+            Text(url.lastPathComponent)
+                .font(.system(size: compact ? 10 : 11, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: compact ? 110 : 150, alignment: .leading)
+            if let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .frame(width: 15, height: 15)
+                        .background(Circle().fill(.primary.opacity(hovering ? 0.16 : 0.08)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressScaleButtonStyle(scale: 0.8))
+                .help("Retirer")
+                .accessibilityLabel("Retirer \(url.lastPathComponent)")
+            }
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, onRemove == nil ? 8 : 4)
+        .frame(height: compact ? 20 : 26)
+        .background(Capsule().fill(.primary.opacity(compact ? 0.06 : 0.09)))
+        .overlay(Capsule().strokeBorder(ClaudeView.tint.opacity(compact ? 0 : 0.35), lineWidth: 0.75))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .help(ClaudeService.displayPath(url))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Fichier \(url.lastPathComponent)")
+        .onDrag { NSItemProvider(object: url as NSURL) }
+    }
+}
+
+/// Paperclip, beside the field.
+private struct AttachButton: View {
+    var enabled: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "paperclip")
+                .font(.system(size: 13, weight: .semibold))
+                .rotationEffect(.degrees(hovering ? -12 : 0))
+                .foregroundStyle(.primary.opacity(enabled ? 0.75 : 0.3))
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .islandGlass(Circle())
+        .disabled(!enabled)
+        .onHover { hovering = $0 }
+        .animation(.spring(response: 0.3, dampingFraction: 0.55), value: hovering)
+        .help("Joindre des fichiers")
+        .accessibilityLabel("Joindre des fichiers")
+    }
+}
+
+// MARK: - Claude Code (terminal, IDE)
+
+/// A permission asked by Claude Code in a terminal or an IDE, answered from the island.
+private struct ClaudeCodePermissionView: View {
+    var permission: ClaudeCodeBridge.Permission
+    var queued: Int
+    var glass: Namespace.ID
+    var code: ClaudeCodeBridge
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(ClaudeView.tint)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(ClaudeView.tint.opacity(0.14)))
+                Text("Claude Code")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(permission.project)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.6))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(Capsule().fill(.primary.opacity(0.08)))
+                if let app = appName {
+                    Text("dans \(app)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.primary.opacity(0.4))
+                        .lineLimit(1)
+                }
+                if queued > 0 {
+                    Text("+\(queued)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .frame(height: 16)
+                        .background(Capsule().fill(ClaudeView.tint))
+                        .help(queued == 1 ? "1 autre demande en attente" : "\(queued) autres demandes en attente")
+                }
+                Spacer(minLength: 4)
+                Button {
+                    code.answerInTerminal(permission)
+                } label: {
+                    Label("Répondre dans le terminal", systemImage: "arrow.up.forward.app")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(PillButtonStyle())
+                .help("Afficher la question de Claude Code dans le terminal")
+            }
+            .frame(height: 22)
+
+            Spacer(minLength: 0)
+
+            PermissionCard(request: permission.request, glass: glass,
+                           allow: { code.allow(permission) },
+                           always: { code.allow(permission, always: true) },
+                           deny: { code.deny(permission) })
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Claude Code demande votre accord : \(permission.request.title)")
+    }
+
+    private var appName: String? {
+        guard let path = permission.terminal.bundlePath else { return nil }
+        return FileManager.default.displayName(atPath: path).replacingOccurrences(of: ".app", with: "")
     }
 }

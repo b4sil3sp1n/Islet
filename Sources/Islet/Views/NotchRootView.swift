@@ -210,8 +210,10 @@ struct CompactView: View {
                     .frame(width: vm.notch.size.width + side * 2)
             }
             if case .claudeCard(let card) = vm.compact {
+                // Clear of the camera: its first line (and the project pill) sits a few
+                // points under the notch's bottom edge, never behind it.
                 ClaudeCardView(card: card, hovering: vm.status == .peeking)
-                    .padding(.top, height - 2)
+                    .padding(.top, height + 5)
                     .frame(width: vm.notch.size.width + side * 2)
             }
             if case .captured(let id) = vm.compact, let shot = capture.recents.first(where: { $0.id == id }) {
@@ -279,9 +281,11 @@ struct CompactView: View {
         case .idle:
             EmptyView()
         case .media, .skip, .trackPeek:
-            ArtworkView(image: media.artwork, cornerRadius: 6)
-                .frame(width: (height - 12) * media.artworkAspect, height: height - 12)
-                .padding(.leading, 8)
+            SwipeNudge(swipe: vm.mediaSwipe) {
+                ArtworkView(image: media.artwork, cornerRadius: 6, slide: media.artworkSlide)
+                    .frame(width: (height - 12) * media.artworkAspect, height: height - 12)
+            }
+            .padding(.leading, 8)
         case .lock(let locked):
             // Slightly left of the ear's centre, clear of the camera.
             Image(systemName: locked ? "lock.fill" : "lock.open.fill")
@@ -335,6 +339,9 @@ struct CompactView: View {
                 .padding(.leading, 12)
         case .claudeWorking:
             ClaudeMark(thinking: true, size: 12)
+                .padding(.leading, 11)
+        case .colorPicked(let picked):
+            ColorDrop(color: picked.color, size: height - 14)
                 .padding(.leading, 11)
         case .fileDrag:
             Image(systemName: "tray.and.arrow.down.fill")
@@ -416,6 +423,17 @@ struct CompactView: View {
         case .recording(let started):
             RecordingClock(started: started)
                 .padding(.trailing, 12)
+        case .colorPicked(let picked):
+            HStack(spacing: 4) {
+                Text(picked.string(.hex))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            .padding(.trailing, 11)
+            .accessibilityLabel("Couleur \(picked.string(.hex)) copiée")
         case .captured:
             EmptyView()
         case .claudeCard(let card):
@@ -570,6 +588,31 @@ private struct ConnectedCheck: View {
         .onAppear {
             withAnimation(.easeInOut(duration: 0.5).delay(0.5)) { progress = 1 }
             withAnimation(.spring(response: 0.34, dampingFraction: 0.5).delay(1.0)) { checked = true }
+        }
+    }
+}
+
+/// The colour just picked: a drop that lands with a little splash ring.
+private struct ColorDrop: View {
+    var color: Color
+    var size: CGFloat
+    @State private var landed = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(color, lineWidth: 1.5)
+                .scaleEffect(landed ? 1.9 : 0.6)
+                .opacity(landed ? 0 : 0.9)
+            Circle()
+                .fill(color)
+                .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                .scaleEffect(landed ? 1 : 0.2)
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            guard !AnimationTuning.reduceMotion else { landed = true; return }
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.55).delay(0.12)) { landed = true }
         }
     }
 }

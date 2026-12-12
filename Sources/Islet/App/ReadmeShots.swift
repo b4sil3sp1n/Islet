@@ -12,7 +12,7 @@ enum ReadmeShots {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let vm = NotchViewModel()
-        vm.debugSetNotch(NotchMetrics(size: CGSize(width: 187, height: 35), centerX: 0, hasHardwareNotch: true))
+        vm.debugSetNotch(NotchMetrics(size: CGSize(width: 187, height: 34), centerX: 0, hasHardwareNotch: true))
         vm.media.debugInject(
             track: .init(id: "demo", title: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming", duration: 243),
             artwork: artwork(), accent: NSColor(srgbRed: 0.98, green: 0.45, blue: 0.62, alpha: 1),
@@ -39,6 +39,8 @@ enum ReadmeShots {
         // Fixed values rather than this Mac's live battery and volume.
         vm.battery.debugInject(level: 76)
         vm.volume.debugInject(level: 0.55)
+        vm.brightness.debugInject(display: 0.62, keyboard: 0.35)
+        vm.colorPicker.debugInject([(0.98, 0.45, 0.62), (0.2, 0.55, 0.95), (0.13, 0.78, 0.5), (0.99, 0.8, 0.2), (0.55, 0.36, 0.96)])
         let shot = ScreenCaptureService.Capture(
             url: URL(fileURLWithPath: "/tmp/Capture d’écran 2026-12-11 à 10.24.18.png"),
             thumbnail: screenshot(), isVideo: false, date: Date())
@@ -66,6 +68,11 @@ enum ReadmeShots {
             ("closed-captured", .closed, .captured(id: shot.id), .home, dark),
             ("open-capture", .open, .media, .capture, dark),
             ("closed-file-drag", .closed, .fileDrag, .home, dark),
+            ("closed-color", .closed, .colorPicked(.init(id: UUID(), red: 0.98, green: 0.45, blue: 0.62)), .home, dark),
+            ("closed-claude-code", .closed, .claudeCard(ClaudeCard(id: "readme-cli", source: .terminal(.init(pid: 0, bundlePath: nil)),
+                                                                   kind: .permission, title: "Exécuter une commande",
+                                                                   detail: "npm run build", project: "portfolio")), .home, dark),
+            ("open-controls", .open, .media, .controls, dark),
             ("closed-claude", .closed, .claudeCard(ClaudeCard(id: "readme", source: .desktop(nil), kind: .finished,
                                                               title: "Refonte de la page d'accueil",
                                                               detail: "La grille remplace le carrousel, et les tests passent.",
@@ -89,6 +96,13 @@ enum ReadmeShots {
         vm.debugForce(status: .open, compact: .media, tab: .claude)
         save(desktop(NotchRootView(vm: vm), width: 860, height: 370), "open-claude-agent", in: directory)
         vm.claude.debugInject([])
+
+        // Files dragged over the island, Claude's half under the pointer.
+        vm.themeStore.debugSet(dark)
+        vm.debugForce(status: .open, compact: .media, tab: .home)
+        vm.debugSetDrop(targeted: true, target: .claude, count: 2)
+        save(desktop(NotchRootView(vm: vm), width: 860, height: 290), "open-drop-claude", in: directory)
+        vm.debugSetDrop(targeted: false, target: .shelf, count: 0)
 
         for (name, status, compact, tab, theme) in scenes {
             vm.themeStore.debugSet(theme)

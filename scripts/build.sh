@@ -45,11 +45,20 @@ cp "$BIN_DIR/$APP_NAME" "$STAGED/Contents/MacOS/$APP_NAME"
 cp "$ROOT/Resources/Info.plist" "$STAGED/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$STAGED/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$STAGED/Contents/PkgInfo"
+
+echo "▸ Compiling media bridge…"
+# Loaded into /usr/bin/perl to read the system's Now Playing (see NowPlayingBridge.swift).
+clang -fobjc-arc -O2 -Wall -Wextra -framework Foundation -dynamiclib \
+    -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 \
+    -o "$STAGED/Contents/Resources/MediaBridge.dylib" "$ROOT/Sources/MediaBridge/MediaBridge.m"
 xattr -cr "$STAGED"
 
 echo "▸ Signing (hardened runtime, identity: $SIGN_IDENTITY)…"
 SIGN_FLAGS=(--force --options runtime --entitlements "$ROOT/Resources/Islet.entitlements" --sign "$SIGN_IDENTITY")
 if [ "$SIGN_IDENTITY" != "-" ] && [ "$SIGN_IDENTITY" != "Islet Local Signing" ]; then SIGN_FLAGS+=(--timestamp); fi
+BRIDGE_FLAGS=(--force --options runtime --sign "$SIGN_IDENTITY")
+if [ "$SIGN_IDENTITY" != "-" ] && [ "$SIGN_IDENTITY" != "Islet Local Signing" ]; then BRIDGE_FLAGS+=(--timestamp); fi
+codesign "${BRIDGE_FLAGS[@]}" "$STAGED/Contents/Resources/MediaBridge.dylib"
 codesign "${SIGN_FLAGS[@]}" "$STAGED"
 codesign --verify --strict --verbose=1 "$STAGED"
 

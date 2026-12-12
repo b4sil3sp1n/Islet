@@ -349,7 +349,7 @@ private struct NowPlayingCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.title.isEmpty ? "Sans titre" : track.title)
                         .font(.system(size: 12.5, weight: .semibold))
-                    Text(track.artist.isEmpty ? (media.player?.displayName ?? "") : track.artist)
+                    Text(track.artist.isEmpty ? (media.playerName ?? "") : track.artist)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }

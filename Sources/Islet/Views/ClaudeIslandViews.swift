@@ -74,7 +74,7 @@ private struct CardContent: View {
                     .animation(.spring(response: 0.5, dampingFraction: 0.82).delay(0.26), value: appeared)
             }
             Spacer(minLength: 4)
-            Image(systemName: card.source == .islet ? "arrow.up.forward.app" : "arrow.up.forward")
+            Image(systemName: card.opensClaudeTab ? "arrow.up.forward.app" : "arrow.up.forward")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white.opacity(0.75))
                 .frame(width: 24, height: 24)
@@ -86,7 +86,13 @@ private struct CardContent: View {
         .padding(.horizontal, 20)
         .padding(.bottom, 4)
         .onAppear { appeared = true }
-        .help(card.source == .islet ? "Ouvrir l'onglet Claude" : "Ouvrir la conversation dans Claude")
+        .help(help)
+    }
+
+    private var help: String {
+        if card.opensClaudeTab { return "Ouvrir l'onglet Claude" }
+        if case .terminal = card.source { return "Revenir au terminal" }
+        return "Ouvrir la conversation dans Claude"
     }
 
     private var detail: String {
