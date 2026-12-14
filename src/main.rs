@@ -18,6 +18,7 @@ mod icons;
 mod notes;
 mod notifications;
 mod sanitize;
+mod store;
 mod timer;
 mod ui;
 mod volume;

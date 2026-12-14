@@ -3,10 +3,10 @@
 //! - écriture atomique (fichier temporaire 0600 + fsync + rename) ;
 //! - un fichier illisible ou corrompu n'est jamais écrasé : il est déplacé en `.bak`.
 
+use crate::store;
+pub use crate::store::LoadOutcome;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,15 +51,6 @@ impl std::fmt::Display for NotesError {
     }
 }
 
-/// Ce qui s'est passé à l'ouverture.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LoadOutcome {
-    Fresh,
-    Loaded,
-    /// Le fichier existant était invalide : déplacé vers ce chemin.
-    Quarantined(PathBuf),
-}
-
 pub struct NoteStore {
     dir: PathBuf,
     notes: Vec<Note>,
@@ -68,79 +59,16 @@ pub struct NoteStore {
 
 /// `$XDG_DATA_HOME/islet` (repli `~/.local/share/islet`), uniquement si absolu.
 pub fn default_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|h| h.join(".local/share"))
-        })?;
-    Some(base.join("islet"))
+    store::data_dir()
 }
 
 /// Retire contrôles, invisibles et caractères bidi (sauf `\n` et `\t`), tronque.
 fn clean_note(text: &str) -> String {
-    text.chars()
-        .filter(|c| matches!(c, '\n' | '\t') || !crate::sanitize::is_forbidden(*c))
-        .take(MAX_NOTE_CHARS)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-fn own_uid() -> io::Result<u32> {
-    // /proc/self appartient à l'uid effectif du processus : évite `unsafe`/libc.
-    Ok(fs::metadata("/proc/self")?.uid())
-}
-
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let md = fs::symlink_metadata(dir)?;
-    if md.file_type().is_symlink() || !md.is_dir() {
-        return Err(io::Error::other("dossier de données invalide"));
-    }
-    if md.uid() != own_uid()? {
-        return Err(io::Error::other(
-            "dossier de données appartenant à un autre utilisateur",
-        ));
-    }
-    if md.permissions().mode() & 0o777 != 0o700 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-fn quarantine(path: &Path) -> io::Result<PathBuf> {
-    let base = path.as_os_str().to_owned();
-    for n in 0..100u32 {
-        let mut name = base.clone();
-        name.push(".bak");
-        if n > 0 {
-            name.push(format!(".{n}"));
-        }
-        let target = PathBuf::from(name);
-        if fs::symlink_metadata(&target).is_err() {
-            fs::rename(path, &target)?;
-            return Ok(target);
-        }
-    }
-    Err(io::Error::other("trop de sauvegardes .bak"))
+    store::clean_multiline(text, MAX_NOTE_CHARS, true)
 }
 
 fn read_notes(path: &Path) -> io::Result<Vec<Note>> {
-    let md = fs::symlink_metadata(path)?;
-    if !md.file_type().is_file() || md.len() > MAX_FILE_BYTES {
-        return Err(io::Error::other("fichier de notes invalide"));
-    }
-    let mut buf = Vec::new();
-    File::open(path)?
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > MAX_FILE_BYTES {
-        return Err(io::Error::other("fichier trop gros"));
-    }
+    let buf = store::read_limited(path, MAX_FILE_BYTES)?;
     let disk: Disk = serde_json::from_slice(&buf).map_err(io::Error::other)?;
     if disk.version != 1 || disk.notes.len() > MAX_NOTES {
         return Err(io::Error::other("version ou taille inattendue"));
@@ -166,14 +94,14 @@ fn read_notes(path: &Path) -> io::Result<Vec<Note>> {
 impl NoteStore {
     /// Ouvre (et crée au besoin) le magasin dans `dir`.
     pub fn open(dir: &Path) -> io::Result<(Self, LoadOutcome)> {
-        ensure_private_dir(dir)?;
+        store::ensure_private_dir(dir)?;
         let path = dir.join(FILE_NAME);
-        let (notes, outcome) = match fs::symlink_metadata(&path) {
+        let (notes, outcome) = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), LoadOutcome::Fresh),
             _ => match read_notes(&path) {
                 Ok(n) => (n, LoadOutcome::Loaded),
                 // Jamais d'écrasement : on met de côté ce qu'on ne sait pas lire.
-                Err(_) => (Vec::new(), LoadOutcome::Quarantined(quarantine(&path)?)),
+                Err(_) => (Vec::new(), LoadOutcome::Quarantined(store::quarantine(&path)?)),
             },
         };
         let next_id = notes
@@ -229,33 +157,15 @@ impl NoteStore {
             notes: self.notes.clone(),
         })
         .map_err(io::Error::other)?;
-        let tmp = self
-            .dir
-            .join(format!("{FILE_NAME}.tmp.{}", std::process::id()));
-        let result = (|| {
-            // Reste d'un plantage précédent avec le même PID : on le retire
-            // (remove_file ne suit pas les liens symboliques).
-            let _ = fs::remove_file(&tmp);
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(&json)?;
-            f.sync_all()?;
-            fs::rename(&tmp, self.dir.join(FILE_NAME))?;
-            File::open(&self.dir)?.sync_all()
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        store::write_atomic(&self.dir, FILE_NAME, &json)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     fn mode(p: &Path) -> u32 {
         fs::metadata(p).unwrap().permissions().mode() & 0o777
