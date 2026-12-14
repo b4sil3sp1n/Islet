@@ -25,7 +25,7 @@ compromission de GTK/GLib/gdk-pixbuf/Mesa, un compositeur malveillant.
 | Sujet | Mesure |
 |---|---|
 | Code `unsafe` | `#![forbid(unsafe_code)]` + lint `unsafe_code = "forbid"` ; aucune dépendance directe n'impose de `unsafe` à ce code |
-| Processus externes | uniquement `wpctl` et `pactl subscribe` (événements de volume), chemins absolus dans des répertoires système (`/usr/bin`, `/usr/local/bin`…, jamais `$PATH`), argv fixe, jamais de shell, délai max 2 s, sortie bornée |
+| Processus externes | uniquement `wpctl` et `pactl subscribe` (événements de volume), chemins absolus dans des répertoires système (`/usr/bin`, `/usr/local/bin`…, jamais `$PATH`), argv fixe, jamais de shell, délai max 1 s, sortie bornée |
 | Réseau | uniquement HTTPS pour les pochettes ; pas de redirection suivie, délai global 8 s, 4 Mio max, hôtes locaux refusés ; après résolution DNS, toute adresse loopback / privée / lien local / CGNAT / réservée (IPv4, IPv6, IPv4-mappée, NAT64, 6to4) est écartée avant connexion (anti-SSRF et DNS-rebinding) |
 | Image | signature PNG/JPEG vérifiée et dimensions ≤ 4096 px **avant** décodage |
 | Fichiers de pochette | `file://` absolu, sans `..`, fichier régulier ≤ 4 Mio |

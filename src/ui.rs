@@ -1065,6 +1065,11 @@ pub fn build(application: &gtk4::Application) {
 
     let (tx, rx) = async_channel::bounded::<Event>(256);
     let handle = backend::spawn(tx);
+    {
+        // Le process quitte sans détruire les threads : tuer `pactl` ici.
+        let pactl = handle.pactl_guard();
+        application.connect_shutdown(move |_| pactl.kill());
+    }
 
     let w = Widgets {
         window: window.clone(),

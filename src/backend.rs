@@ -9,9 +9,9 @@ use async_channel::Sender;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command as Proc, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
 use zbus::fdo::RequestNameFlags;
@@ -21,7 +21,7 @@ const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 const MAX_PLAYERS: usize = 16;
-const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+const CALL_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaInfo {
@@ -61,9 +61,44 @@ pub enum Command {
 pub struct Handle {
     pub commands: mpsc::Sender<Command>,
     pub art: mpsc::Sender<(String, ArtSource)>,
+    pactl: ChildGuard,
+}
+
+/// Processus fils partagé, tué et collecté (kill + wait) à la demande, à la
+/// fin de la lecture, ou à la destruction du dernier propriétaire.
+#[derive(Clone, Default)]
+pub struct ChildGuard(Arc<Mutex<Option<std::process::Child>>>);
+
+impl ChildGuard {
+    fn set(&self, child: std::process::Child) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = Some(child);
+        }
+    }
+
+    /// Tue puis attend le fils (idempotent).
+    pub fn kill(&self) {
+        let child = self.0.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut c) = child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.pactl.kill();
+    }
 }
 
 impl Handle {
+    /// À appeler à l'arrêt de l'application : le process se termine sans
+    /// détruire les threads proprement, il faut donc tuer `pactl` ici.
+    pub fn pactl_guard(&self) -> ChildGuard {
+        self.pactl.clone()
+    }
+
     pub fn send(&self, c: Command) {
         let _ = self.commands.send(c);
     }
@@ -190,17 +225,26 @@ fn read_player(conn: &Connection, bus_name: &str) -> Option<MediaInfo> {
     })
 }
 
-fn poll_media(conn: &Connection) -> Option<MediaInfo> {
-    let dbus = zbus::blocking::fdo::DBusProxy::new(conn).ok()?;
-    let names = dbus.list_names().ok()?;
+/// Budget total d'un cycle de sondage MPRIS : au-delà, on n'interroge plus
+/// d'autres lecteurs (un lecteur bloqué coûte au plus `CALL_TIMEOUT`, donc un
+/// cycle dure au plus `POLL_BUDGET + CALL_TIMEOUT`, au lieu de 16 × 2 s).
+const POLL_BUDGET: Duration = Duration::from_millis(1000);
+
+/// Choisit le lecteur à afficher : le premier en lecture, sinon le premier
+/// avec un titre. S'arrête dès que `budget` est épuisé selon `clock`.
+fn pick_player<'a>(
+    names: impl Iterator<Item = &'a str>,
+    mut read: impl FnMut(&str) -> Option<MediaInfo>,
+    clock: impl Fn() -> Instant,
+    budget: Duration,
+) -> Option<MediaInfo> {
+    let start = clock();
     let mut best: Option<MediaInfo> = None;
-    for n in names
-        .iter()
-        .map(|n| n.as_str())
-        .filter(|n| n.starts_with(MPRIS_PREFIX))
-        .take(MAX_PLAYERS)
-    {
-        if let Some(info) = read_player(conn, n) {
+    for n in names.take(MAX_PLAYERS) {
+        if clock().saturating_duration_since(start) >= budget {
+            break;
+        }
+        if let Some(info) = read(n) {
             if info.playing {
                 return Some(info);
             }
@@ -210,6 +254,20 @@ fn poll_media(conn: &Connection) -> Option<MediaInfo> {
         }
     }
     best
+}
+
+fn poll_media(conn: &Connection) -> Option<MediaInfo> {
+    let dbus = zbus::blocking::fdo::DBusProxy::new(conn).ok()?;
+    let names = dbus.list_names().ok()?;
+    pick_player(
+        names
+            .iter()
+            .map(|n| n.as_str())
+            .filter(|n| n.starts_with(MPRIS_PREFIX)),
+        |n| read_player(conn, n),
+        Instant::now,
+        POLL_BUDGET,
+    )
 }
 
 fn poll_battery(conn: &Connection) -> Option<Battery> {
@@ -349,7 +407,7 @@ fn start_notification_server(conn: &Connection, tx: &Sender<Event>) -> bool {
     )
 }
 
-fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>, wake: mpsc::Sender<Command>) {
+fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>, watcher: Option<VolumeWatcher>) {
     let conn = zbus::blocking::connection::Builder::session()
         .and_then(|b| b.method_timeout(CALL_TIMEOUT).build())
         .ok();
@@ -362,7 +420,6 @@ fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>, wake: mpsc::Sender<Comm
     let mut last_bat: Option<Option<Battery>> = None;
     let mut tick = 0u32;
     let mut current_player = String::new();
-    let watcher = spawn_volume_watcher(wake);
     let start = Instant::now();
     let mut next_media = start;
     let mut next_vol = start;
@@ -491,7 +548,7 @@ fn pactl_path() -> Option<std::path::PathBuf> {
 
 /// Lance `pactl subscribe` (PipeWire-Pulse/PulseAudio) et réveille le thread
 /// principal à chaque changement du sink ; `None` si indisponible (repli : sondage).
-fn spawn_volume_watcher(wake: mpsc::Sender<Command>) -> Option<VolumeWatcher> {
+fn spawn_volume_watcher(wake: mpsc::Sender<Command>, guard: &ChildGuard) -> Option<VolumeWatcher> {
     use std::io::BufRead;
     let mut child = Proc::new(pactl_path()?)
         .arg("subscribe")
@@ -501,7 +558,13 @@ fn spawn_volume_watcher(wake: mpsc::Sender<Command>) -> Option<VolumeWatcher> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let out = child.stdout.take()?;
+    let Some(out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    guard.set(child);
+    let guard = guard.clone();
     let alive = Arc::new(AtomicBool::new(true));
     let dirty = Arc::new(AtomicBool::new(false));
     let (a, d) = (Arc::clone(&alive), Arc::clone(&dirty));
@@ -521,8 +584,7 @@ fn spawn_volume_watcher(wake: mpsc::Sender<Command>) -> Option<VolumeWatcher> {
                 line.clear();
             }
             a.store(false, Ordering::Relaxed);
-            let _ = child.kill();
-            let _ = child.wait();
+            guard.kill();
             let _ = wake.send(Command::Wake);
         })
         .ok()?;
@@ -546,22 +608,41 @@ pub fn spawn(tx: Sender<Event>) -> Handle {
     let (ctx, crx) = mpsc::channel();
     let (atx, arx) = mpsc::channel();
     let t1 = tx.clone();
-    let wake = ctx.clone();
+    let pactl = ChildGuard::default();
+    let watcher = spawn_volume_watcher(ctx.clone(), &pactl);
     let _ = std::thread::Builder::new()
         .name("islet-backend".into())
-        .spawn(move || run(&t1, &crx, wake));
+        .spawn(move || run(&t1, &crx, watcher));
     let _ = std::thread::Builder::new()
         .name("islet-art".into())
         .spawn(move || art_worker(tx, arx));
     Handle {
         commands: ctx,
         art: atx,
+        pactl,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_guard_kills_and_reaps() {
+        let child = Proc::new("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let g = ChildGuard::default();
+        g.set(child);
+        assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
+        g.kill();
+        // Tué ET collecté : plus de zombie dans /proc.
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        g.kill(); // idempotent
+    }
 
     #[test]
     fn sink_events_only() {
@@ -580,5 +661,72 @@ mod tests {
         if let Some(p) = wpctl_path() {
             assert!(p.is_absolute());
         }
+    }
+
+    fn info(name: &str, playing: bool, title: &str) -> MediaInfo {
+        MediaInfo {
+            bus_name: name.into(),
+            title: title.into(),
+            artist: String::new(),
+            art_url: None,
+            playing,
+        }
+    }
+
+    #[test]
+    fn pick_prefers_playing_then_titled() {
+        let names = ["a", "b", "c"];
+        let r = pick_player(
+            names.into_iter(),
+            |n| Some(info(n, n == "c", "t")),
+            Instant::now,
+            Duration::from_secs(5),
+        );
+        assert_eq!(r.map(|m| m.bus_name).as_deref(), Some("c"));
+        let r = pick_player(
+            names.into_iter(),
+            |n| Some(info(n, false, if n == "a" { "" } else { "t" })),
+            Instant::now,
+            Duration::from_secs(5),
+        );
+        assert_eq!(r.map(|m| m.bus_name).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn pick_stops_when_budget_exhausted() {
+        // Chaque lecture « coûte » 400 ms d'horloge simulée : budget 1 s => 3 lectures.
+        let base = Instant::now();
+        let ticks = std::cell::Cell::new(0u32);
+        let calls = std::cell::Cell::new(0u32);
+        let clock = || base + Duration::from_millis(400) * ticks.get();
+        let names: Vec<String> = (0..16).map(|i| format!("p{i}")).collect();
+        let r = pick_player(
+            names.iter().map(String::as_str),
+            |_| {
+                calls.set(calls.get() + 1);
+                ticks.set(ticks.get() + 1);
+                None
+            },
+            clock,
+            Duration::from_secs(1),
+        );
+        assert!(r.is_none());
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn pick_caps_player_count() {
+        let names: Vec<String> = (0..100).map(|i| format!("p{i}")).collect();
+        let n = std::cell::Cell::new(0usize);
+        pick_player(
+            names.iter().map(String::as_str),
+            |_| {
+                n.set(n.get() + 1);
+                None
+            },
+            Instant::now,
+            Duration::from_secs(60),
+        );
+        assert_eq!(n.get(), MAX_PLAYERS);
     }
 }
