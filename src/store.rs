@@ -40,7 +40,7 @@ pub fn config_dir() -> Option<PathBuf> {
     Some(base.join("islet"))
 }
 
-fn own_uid() -> io::Result<u32> {
+pub fn own_uid() -> io::Result<u32> {
     // /proc/self appartient à l'uid effectif du processus : évite `unsafe`/libc.
     Ok(fs::metadata("/proc/self")?.uid())
 }

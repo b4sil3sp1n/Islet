@@ -16,6 +16,7 @@ mod autostart;
 mod backend;
 mod battery;
 mod calendar;
+mod claude_proc;
 mod claude_proto;
 mod claude_sessions;
 mod config;

@@ -80,9 +80,38 @@ pub struct Handle {
 pub struct ChildGuard(Arc<Mutex<Option<std::process::Child>>>);
 
 impl ChildGuard {
-    fn set(&self, child: std::process::Child) {
+    pub fn set(&self, child: std::process::Child) {
         if let Ok(mut g) = self.0.lock() {
             *g = Some(child);
+        }
+    }
+
+    /// Attend la fin du fils au plus `grace` (sans retenir le verrou : `kill`
+    /// reste possible), puis le tue. Retourne son code de sortie s'il s'est
+    /// terminé de lui-même.
+    pub fn reap(&self, grace: Duration) -> Option<std::process::ExitStatus> {
+        let start = Instant::now();
+        loop {
+            let polled = {
+                let mut g = self.0.lock().ok()?;
+                match g.as_mut() {
+                    None => return None,
+                    Some(c) => c.try_wait(),
+                }
+            };
+            match polled {
+                Ok(Some(st)) => {
+                    let _ = self.0.lock().ok().and_then(|mut g| g.take());
+                    return Some(st);
+                }
+                Ok(None) if start.elapsed() < grace => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => {
+                    self.kill();
+                    return None;
+                }
+            }
         }
     }
 
