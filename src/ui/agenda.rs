@@ -1461,3 +1461,59 @@ pub fn start_scheduler(app: &Rc<App>) {
     let a = Rc::clone(app);
     glib::idle_add_local_once(move || a.reminder_tick());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_until_forms() {
+        let n = 1_800_000_000;
+        assert_eq!(short_until(n + 600, n), "10 min");
+        assert_eq!(short_until(n + 3900, n), "1 h 05");
+        assert_eq!(short_until(n + 86_400, n), "1 j");
+        assert_eq!(short_until(n + 20, n), "maintenant");
+        assert_eq!(short_until(n - 300, n), "en cours");
+    }
+
+    #[test]
+    fn pill_text_truncates_long_titles_without_splitting_chars() {
+        let n = 1_800_000_000;
+        assert_eq!(pill_text("Yoga", n + 600, n), "Yoga · 10 min");
+        let long = "é".repeat(60);
+        let t = pill_text(&long, n + 600, n);
+        assert!(t.starts_with(&"é".repeat(17)));
+        assert!(t.contains("… · 10 min"));
+        assert!(t.chars().count() < 40);
+    }
+
+    #[test]
+    fn level_colours_are_distinct_in_both_themes() {
+        for dark in [true, false] {
+            let c: Vec<_> = Level::ALL.iter().map(|l| level_dot_rgb(*l, dark)).collect();
+            assert!(c[0] != c[1] && c[1] != c[2] && c[0] != c[2]);
+        }
+    }
+
+    #[test]
+    fn steppers_skip_invalid_range() {
+        assert_eq!(inc_height(0), config::MIN_PANEL as i32);
+        assert_eq!(dec_height(config::MIN_PANEL as i32), 0);
+        assert_eq!(
+            inc_height(config::MAX_PANEL as i32),
+            config::MAX_PANEL as i32
+        );
+        assert_eq!(dec_height(40), 39);
+        assert_eq!(
+            inc_offset(config::MAX_OFFSET as i32),
+            config::MAX_OFFSET as i32
+        );
+        assert_eq!(dec_offset(0), 0);
+        assert_eq!(dec_one(0), 0);
+        assert_eq!(
+            inc_day(reminders::MAX_PER_DAY as i32),
+            reminders::MAX_PER_DAY as i32
+        );
+        assert_eq!(limit_text(0), "illimité");
+    }
+}

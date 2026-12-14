@@ -13,7 +13,7 @@ Versions prises en charge : la dernière version publiée.
 Islet tourne avec les droits de l'utilisateur, dans sa session. Les
 **données non fiables** sont : tout ce qui arrive par D-Bus (métadonnées MPRIS,
 notifications), les pochettes (fichiers locaux ou HTTPS), la sortie de `wpctl`
-et le contenu de `notes.json`. Un autre processus de la même session est
+le contenu de `notes.json`, `events.json`, `reminders.json` et `config.json`, ainsi que les fichiers de configuration de Plasma lus pour détecter le panneau. Un autre processus de la même session est
 *partiellement* dans le périmètre (il peut envoyer des métadonnées et des
 notifications hostiles, pas lire la mémoire d'Islet).
 
@@ -33,6 +33,12 @@ compromission de GTK/GLib/gdk-pixbuf/Mesa, un compositeur malveillant.
 | Texte non fiable | caractères de contrôle/bidi supprimés, longueurs plafonnées, balisage retiré ou échappé (Pango) |
 | Notifications | en mémoire seulement, 40 maximum, texte brut, canal borné et limiteur de débit (rafale de 20, 5/s ; le surplus est abandonné) |
 | Notes | dossier 0700, fichier 0600, écriture atomique, fichier illisible déplacé en `.bak` (jamais écrasé), taille et nombre bornés, symlinks refusés |
+| Agenda (`events.json`) | mêmes garanties (briques communes `store.rs`) ; 500 événements, titre 120 / description 1000 caractères, fichier ≤ 1 Mio, dates 2000–2100, fin ≤ début + 1 an, ≤ 5 avances de rappel (≤ 30 j) ; chaque événement est ré-assaini à la lecture (contrôles/bidi retirés, invalides et doublons d'id écartés, original conservé en `.bak`), niveau inconnu = fichier mis en quarantaine ; identifiants jamais réutilisés |
+| Journal des rappels (`reminders.json`) | mêmes garanties ; ≤ 4000 entrées, entrées hors bornes écartées ; sert d'anti-doublon et de compteur jour/semaine |
+| Réglages (`config.json`) | mêmes garanties ; toutes les valeurs bornées à la lecture (épaisseur 16–96 px, décalage ≤ 64, avances, limites) |
+| Rappels | planification pure et testée ; limites par jour/semaine, rappel unique par événement après une veille, répétitions rouges plafonnées ; notification de bureau : méthode `Notify` à arguments fixes (icône choisie par Islet, texte échappé) |
+| Détection du panneau | lecture seule des fichiers `plasma-org.kde.plasma.desktop-appletsrc` et `plasmashellrc` (fichiers réguliers ≤ 2 Mio, pas de lien symbolique, aucun processus lancé), valeur bornée 16–96 |
+| Ligne de commande / environnement | `--panel-height`, `--panel-offset`, `ISLET_PANEL_*` : entiers bornés ; toute valeur invalide est refusée (CLI) ou ignorée (environnement) |
 | Autostart | `Exec=` échappé selon la spec Desktop Entry ; écriture atomique (tmp résiduel retiré, `create_new`, rename) |
 | Panics | `unwrap`/`expect`/`panic` interdits en code de production (lints clippy) |
 | Chaîne d'approvisionnement | `Cargo.lock` versionné, `cargo audit` et `cargo deny` en CI, flags de features minimaux |
@@ -48,7 +54,9 @@ compromission de GTK/GLib/gdk-pixbuf/Mesa, un compositeur malveillant.
   zbus 5 impose une limite fixe de 128 Mio par message, non configurable
   côté client ; on ne peut donc pas rejeter plus tôt. Pour la réduire, abaisser
   `<limit name="max_message_size">` dans la configuration du bus de session.
-- Le minuteur lit `CLOCK_BOOTTIME` (veille comprise, via `rustix`, sans `unsafe`).
+- Le minuteur et les répétitions de rappels rouges lisent `CLOCK_BOOTTIME` (veille comprise, via `rustix`, sans `unsafe`). Les rappels d'agenda comparent l'horloge murale (`SystemTime`) aux dates d'événements : un réglage manuel de l'horloge peut décaler un rappel, mais jamais le répéter (journal persistant). Si `reminders.json` est perdu ou corrompu, un rappel déjà émis pour un événement encore à venir peut l'être une seconde fois.
+- Le fuseau horaire est lu par la bibliothèque `jiff` (Rust sûr) depuis `TZ` ou `/etc/localtime` ; sans base de fuseaux, UTC.
+- Les instances de démonstration (`ISLET_DEBUG_*`) n'envoient pas de notifications de bureau et ne lancent pas le planificateur de rappels.
 - `pactl subscribe` est tué et collecté à la fermeture normale d'Islet (arrêt de
   l'application, bouton Quitter). Après un crash/SIGKILL il se termine tout de
   même à son prochain événement (SIGPIPE).
@@ -58,4 +66,4 @@ compromission de GTK/GLib/gdk-pixbuf/Mesa, un compositeur malveillant.
 - Le serveur de notifications n'est actif que s'il obtient le nom D-Bus
   `org.freedesktop.Notifications` (jamais en volant celui d'un autre démon) ;
   tout client de la session peut alors lui écrire.
-- Aucune télémétrie, aucun fichier écrit hors `notes.json` et le `.desktop` d'autostart.
+- Aucune télémétrie, aucun fichier écrit hors `notes.json`, `events.json`, `reminders.json`, `config.json` et le `.desktop` d'autostart.
