@@ -1,0 +1,16 @@
+window.islet { background: transparent; }
+.island { background: #000; color: #fff; border-radius: 0 0 20px 20px; }
+.island.light { background: #f4f4f6; color: #1c1c1e; box-shadow: 0 2px 10px alpha(black, 0.25); }
+.island.open { border-radius: 0 0 30px 30px; }
+.island button { color: inherit; }
+.island scale trough { background: alpha(currentColor, 0.25); min-height: 4px; }
+.island scale highlight { background: currentColor; }
+.island scale slider { min-width: 10px; min-height: 10px; margin: -4px; }
+.art { border-radius: 6px; }
+.art-big { border-radius: 12px; background: alpha(currentColor, 0.12); }
+.title { font-weight: 700; }
+.dim { opacity: 0.6; }
+.danger { color: #ff453a; }
+.island stackswitcher button { padding: 2px 10px; min-height: 22px; }
+.island list, .island row { background: transparent; color: inherit; }
+.preset { padding: 2px 8px; min-height: 24px; }
