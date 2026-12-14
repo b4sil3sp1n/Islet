@@ -91,13 +91,13 @@ Les métadonnées D-Bus, notifications, pochettes et fichiers sont traités comm
 |---|---|
 | Injection de balisage Pango via titres/notifications | texte brut dans les étiquettes ; balisage retiré à l'entrée ; échappement avant tout `set_markup` |
 | Chaînes énormes, caractères de contrôle ou bidi | nettoyage et plafonds de longueur (titre 120, corps 300, URL 2048) |
-| URL de pochette malveillante (`file:///etc/...`, `http://`, IP locales, `..`) | seules `file://` absolues sans `..` et `https://` vers des hôtes publics sont acceptées |
+| URL de pochette malveillante (`file:///etc/...`, `http://`, IP locales, `..`) | seules `file://` absolues sans `..` et `https://` vers des hôtes publics sont acceptées ; adresses résolues filtrées (anti-SSRF / DNS-rebinding) |
 | Pochette piégée (bombe de décompression) | 4 Mio max, PNG/JPEG seulement, dimensions ≤ 4096 px vérifiées avant décodage |
 | Redirections HTTP vers du non-HTTPS | aucune redirection suivie, `https_only`, délai global 8 s |
-| Exécution de commandes | aucun shell ; seul `wpctl`, argv fixe, entrées validées (volume 0–100) |
+| Exécution de commandes | aucun shell ; `wpctl` / `pactl` en chemin absolu système (pas de `$PATH`), argv fixe, entrées validées (volume 0–100) |
 | `notes.json` corrompu ou illisible | jamais écrasé : déplacé en `notes.json.bak` (puis `.bak.1`…) |
 | Fuite des notes | dossier 0700, fichier 0600, écriture atomique, symlinks refusés |
-| Inondation de notifications | canal borné, 40 en mémoire, taille d'entrée plafonnée |
+| Inondation de notifications | canal borné, limiteur de débit, 40 en mémoire, taille d'entrée plafonnée |
 | Code `unsafe` / panics | `#![forbid(unsafe_code)]`, `unwrap`/`expect`/`panic` interdits (clippy) |
 | Dépendances | `Cargo.lock` versionné, `cargo audit` + `cargo deny` en CI |
 
