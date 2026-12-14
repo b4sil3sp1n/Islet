@@ -74,8 +74,18 @@ pub fn set_enabled(enabled: bool) -> io::Result<()> {
         .recursive(true)
         .mode(0o755)
         .create(dir)?;
+    write_atomic(&target, &entry)
+}
+
+/// Écriture atomique : fichier temporaire (reste éventuel retiré d'abord,
+/// `remove_file` ne suit pas les liens), `create_new`, fsync, rename.
+fn write_atomic(target: &Path, entry: &str) -> io::Result<()> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| io::Error::other("chemin invalide"))?;
     let tmp = dir.join(format!("{FILE}.tmp.{}", std::process::id()));
     let res = (|| {
+        let _ = fs::remove_file(&tmp);
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -83,7 +93,7 @@ pub fn set_enabled(enabled: bool) -> io::Result<()> {
             .open(&tmp)?;
         f.write_all(entry.as_bytes())?;
         f.sync_all()?;
-        fs::rename(&tmp, &target)
+        fs::rename(&tmp, target)
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -111,5 +121,20 @@ mod tests {
         let e = desktop_entry(Path::new("/opt/is let/islet")).unwrap();
         assert_eq!(e.lines().filter(|l| l.starts_with("Exec=")).count(), 1);
         assert!(e.starts_with("[Desktop Entry]\n"));
+    }
+
+    #[test]
+    fn stale_tmp_does_not_block_write() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join(FILE);
+        let tmp = d.path().join(format!("{FILE}.tmp.{}", std::process::id()));
+        std::os::unix::fs::symlink("/nonexistent/target", &tmp).unwrap();
+        write_atomic(&target, "[Desktop Entry]\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "[Desktop Entry]\n");
+        assert!(fs::symlink_metadata(&tmp).is_err());
+        // Fichier ordinaire résiduel + réécriture par-dessus.
+        fs::write(&tmp, "junk").unwrap();
+        write_atomic(&target, "B\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "B\n");
     }
 }
