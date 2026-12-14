@@ -3,18 +3,26 @@
 
 window.islet { background: transparent; }
 
+/* Capsule compacte posée dans le panneau : liseré fin, pas d'ombre portée ;
+   l'ombre n'apparaît que sur la carte ouverte. Le rayon est piloté par le code. */
 .island {
   background: #000;
   color: #f5f5f7;
-  border-radius: 0 0 20px 20px;
-  box-shadow: 0 14px 34px alpha(black, 0.42), 0 3px 10px alpha(black, 0.30);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px alpha(white, 0.16);
   font-family: "Inter", "Noto Sans", "Cantarell", "DejaVu Sans", sans-serif;
   font-size: 13px;
+}
+.island.open {
+  box-shadow: 0 0 0 1px alpha(white, 0.10), 0 14px 34px alpha(black, 0.45), 0 3px 10px alpha(black, 0.30);
 }
 .island.light {
   background: #f7f7f9;
   color: #1c1c1e;
-  box-shadow: 0 14px 34px alpha(black, 0.22), 0 3px 10px alpha(black, 0.16);
+  box-shadow: 0 0 0 1px alpha(black, 0.18);
+}
+.island.light.open {
+  box-shadow: 0 0 0 1px alpha(black, 0.10), 0 14px 34px alpha(black, 0.22), 0 3px 10px alpha(black, 0.16);
 }
 
 /* ---- boutons : on neutralise le thème GTK ---- */
@@ -99,13 +107,16 @@ progressbar.track progress { margin: 0; min-width: 0; background: #ff5c8a; borde
 .island button.ctl:active { background-color: alpha(currentColor, 0.18); }
 .island button.mute { min-width: 30px; min-height: 30px; border-radius: 99px; color: alpha(currentColor, 0.75); }
 .island button.mute:hover { background-color: alpha(currentColor, 0.10); }
-.island scale { padding: 0; min-height: 0; }
+.island scale { padding: 0; }
 .island scale trough { background: alpha(currentColor, 0.16); border-radius: 99px; min-height: 5px; border: none; outline: none; }
 .island scale highlight { margin: 0; min-width: 0; background: currentColor; border-radius: 99px; min-height: 5px; border: none; }
+/* Pas de marges négatives : GTK en déduit une taille minimale négative
+   (« GtkGizmo (slider) reported min width -2 »). Le bouton reste invisible. */
 .island scale slider {
-  min-width: 14px; min-height: 14px; margin: -5px;
+  min-width: 12px; min-height: 12px; margin: 0; padding: 0;
   background: transparent; border: none; box-shadow: none; outline: none;
 }
+.island scale { min-height: 14px; }
 .island scale:disabled { opacity: 0.4; }
 
 /* ---- minuteur ---- */

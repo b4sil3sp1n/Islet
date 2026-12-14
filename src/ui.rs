@@ -3,6 +3,7 @@
 use crate::autostart;
 use crate::backend::{self, Command, Event, Handle, MediaInfo};
 use crate::battery::{Battery, ChargeState};
+use crate::config::{self, Geometry};
 use crate::icons::{self, Icon, IconView};
 use crate::notes::{self, NoteStore};
 use crate::notifications::{self, NotifStore};
@@ -17,19 +18,23 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const IDLE_W: f64 = 116.0;
-const IDLE_H: f64 = 28.0;
-const ACTIVE_W: f64 = 252.0;
-const ACTIVE_H: f64 = 38.0;
 const OPEN_W: f64 = 620.0;
-const OPEN_H: f64 = 248.0;
+/// Hauteur de la carte ouverte sous le bas du panneau, selon la page.
+fn open_body_h(page: &str) -> f64 {
+    match page {
+        "agenda" => 318.0,
+        "settings" => 300.0,
+        "alert" => 210.0,
+        _ => 236.0,
+    }
+}
 /// Marges transparentes autour de l'île : place pour l'ombre portée. La
 /// région d'entrée de la fenêtre est réduite à l'île (les clics passent).
 const SHADOW_SIDE: i32 = 30;
 const SHADOW_BOTTOM: i32 = 40;
 const ANIM_OPEN: Duration = Duration::from_millis(560);
 const ANIM_CLOSE: Duration = Duration::from_millis(360);
-const HOVER_OPEN_MS: u64 = 140;
+const HOVER_OPEN_MS: u64 = 200;
 const HOVER_CLOSE_MS: u64 = 450;
 const FLASH_DEBUG_SECS: u64 = 3600;
 
@@ -48,6 +53,8 @@ enum RightMode {
     Eq,
     Ring,
     Bar,
+    /// Pastille pulsante (rappel d'agenda) dans la couleur du niveau.
+    Dot,
 }
 
 struct Anim {
@@ -86,6 +93,9 @@ struct State {
     demo: bool,
     /// Démonstration d'un état sans lecture (`ISLET_DEBUG_CLOSED=idle`).
     demo_no_media: bool,
+    geo: Geometry,
+    /// Page affichée dans l'île ouverte (nom de la pile).
+    page: &'static str,
 }
 
 struct Widgets {
@@ -97,6 +107,7 @@ struct Widgets {
     left_icon: IconView,
     left_art: gtk4::Picture,
     idle_dot: gtk4::Box,
+    fill: gtk4::Box,
     center: gtk4::Label,
     right: gtk4::DrawingArea,
     big_art: gtk4::Picture,
@@ -129,6 +140,7 @@ struct Widgets {
     notif_status: gtk4::Label,
     set_status: gtk4::Label,
     radius_css: gtk4::CssProvider,
+    geo_css: gtk4::CssProvider,
     glow_css: gtk4::CssProvider,
 }
 
@@ -136,6 +148,8 @@ struct Visual {
     eq_on: Cell<bool>,
     ring_frac: Cell<f64>,
     ring_alert: Cell<bool>,
+    /// Pastille de rappel : pulsation active (rouge) ou fixe.
+    dot_pulse: Cell<bool>,
     mode: Cell<RightMode>,
     start: Instant,
 }
@@ -173,6 +187,18 @@ fn ease_out_cubic(p: f64) -> f64 {
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
+}
+
+fn idle_size(geo: &Geometry) -> (f64, f64) {
+    let h = f64::from(geo.capsule_h());
+    ((h * 3.6).max(84.0).round(), h)
+}
+
+/// Carte ouverte : démarre à la hauteur de la capsule et se déploie sous le
+/// panneau.
+fn open_size(geo: &Geometry, page: &str) -> (f64, f64) {
+    let under = geo.panel_bottom().saturating_sub(geo.inset());
+    (OPEN_W, f64::from(under) + open_body_h(page))
 }
 
 fn fmt_mmss(secs: u32) -> String {
@@ -308,6 +334,23 @@ fn draw_bar(cr: &gtk4::cairo::Context, w: i32, h: i32, frac: f64, color: &gdk::R
         cr.line_to(th / 2.0 + (w - th) * f, y + th / 2.0);
         let _ = cr.stroke();
     }
+}
+
+/// Pastille ronde (rappel) ; pulsation douce si `pulse`.
+fn draw_dot(cr: &gtk4::cairo::Context, w: i32, h: i32, t: f64, pulse: bool, color: &gdk::RGBA) {
+    let (w, h) = (f64::from(w), f64::from(h));
+    let r = (w.min(h) / 2.0 - 2.0).max(2.0) * 0.62;
+    let k = if pulse {
+        0.5 + 0.5 * (t * 5.0).sin()
+    } else {
+        1.0
+    };
+    set_src(cr, color, 0.25 + 0.2 * k);
+    cr.arc(w / 2.0, h / 2.0, r * (1.0 + 0.35 * k), 0.0, TAU);
+    let _ = cr.fill();
+    set_src(cr, color, 1.0);
+    cr.arc(w / 2.0, h / 2.0, r, 0.0, TAU);
+    let _ = cr.fill();
 }
 
 fn volume_icon(v: VolumeState) -> Icon {
@@ -523,6 +566,7 @@ impl App {
         }
         w.left_stack.set_visible(activity);
         w.idle_dot.set_visible(!activity);
+        w.fill.set_visible(activity);
         w.center.set_text(&text);
         w.center.set_visible(!text.is_empty());
         vis.eq_on.set(show_media && playing);
@@ -540,11 +584,17 @@ impl App {
             RightMode::None
         };
         vis.mode.set(mode);
-        match mode {
-            RightMode::Bar => w.right.set_content_width(84),
-            RightMode::Ring => w.right.set_content_width(22),
-            _ => w.right.set_content_width(20),
-        }
+        let ico = i32::try_from(st.geo.capsule_h())
+            .unwrap_or(28)
+            .saturating_sub(6)
+            .clamp(12, 24);
+        let right_w = match mode {
+            RightMode::Bar => 72,
+            RightMode::Ring | RightMode::Dot => ico,
+            RightMode::Eq => ico.max(18),
+            RightMode::None => 0,
+        };
+        w.right.set_content_width(right_w.max(1));
         if mode == RightMode::Eq {
             w.right.add_css_class("eq");
         } else {
@@ -632,11 +682,33 @@ impl App {
         w.notif_status
             .set_visible(notif_n == 0 && st.notif_server == Some(false));
         let target = if st.expanded {
-            (OPEN_W, OPEN_H)
+            open_size(&st.geo, st.page)
         } else if activity {
-            (ACTIVE_W, ACTIVE_H)
+            let cap = i32::try_from(st.geo.capsule_h()).unwrap_or(28);
+            let side = (cap * 4 / 10).clamp(6, 16);
+            let sp = (cap / 4).clamp(5, 9);
+            let text_w = if text.is_empty() {
+                0
+            } else {
+                w.center
+                    .create_pango_layout(Some(&text))
+                    .pixel_size()
+                    .0
+                    .min(190)
+                    + sp
+            };
+            let right = if mode == RightMode::None {
+                0
+            } else {
+                right_w + sp
+            };
+            let width = 2 * side + ico + sp + text_w + right + 10;
+            (
+                f64::from((width + 7) / 8 * 8).clamp(96.0, 320.0),
+                f64::from(cap),
+            )
         } else {
-            (IDLE_W, IDLE_H)
+            idle_size(&st.geo)
         };
         let expanded = st.expanded;
         let cur_target = st.anim.as_ref().map_or(st.size, |a| a.to);
@@ -709,23 +781,66 @@ impl App {
         });
     }
 
+    /// Applique la géométrie (hauteur de capsule, décalage, polices, icônes).
+    fn apply_geometry(&self) {
+        let (geo, page) = {
+            let st = self.st.borrow();
+            (st.geo, st.page)
+        };
+        let w = &self.w;
+        let cap = i32::try_from(geo.capsule_h()).unwrap_or(28);
+        let inset = i32::try_from(geo.inset()).unwrap_or(0);
+        w.island.set_margin_top(inset);
+        let under = i32::try_from(geo.panel_bottom().saturating_sub(geo.inset())).unwrap_or(0);
+        w.open.set_margin_top(under + 8);
+        w.open
+            .set_size_request(OPEN_W as i32 - 48, (open_body_h(page) as i32 - 8).max(100));
+        let ico = (cap - 6).clamp(12, 24);
+        w.left_icon.area.set_content_width(ico);
+        w.left_icon.area.set_content_height(ico);
+        if let Some(clip) = w.left_art.parent().and_downcast::<gtk4::Overlay>()
+            && let Some(sizer) = clip.child()
+        {
+            sizer.set_size_request(ico, ico);
+        }
+        w.idle_dot.set_size_request(-1, -1);
+        w.right.set_content_height(ico);
+        let side = (cap * 4 / 10).clamp(6, 16);
+        w.closed.set_margin_start(side);
+        w.closed.set_margin_end(side);
+        w.closed.set_spacing((cap / 4).clamp(5, 9));
+        let font = (f64::from(cap) * 0.47).clamp(10.5, 14.0);
+        w.geo_css.load_from_string(&format!(
+            ".closed .center {{ font-size: {font:.1}px; }} .art {{ border-radius: {}px; }}",
+            (ico / 4).max(3)
+        ));
+    }
+
     fn apply_size(&self, size: (f64, f64), open_t: f64) {
         let w = &self.w;
         // Tailles entières ; bornées par construction.
         let (iw, ih) = (size.0.round() as i32, size.1.round() as i32);
         w.island.set_size_request(iw, ih);
-        // Rayon des coins du bas : interpolé, jamais plus que la demi-hauteur.
-        let r = lerp(16.0, 34.0, open_t).min(size.1 / 2.0);
-        w.radius_css.load_from_string(&format!(
-            ".island {{ border-radius: 0 0 {r:.1}px {r:.1}px; }}"
-        ));
+        // Rayon : capsule (demi-hauteur) fermée, carte arrondie ouverte.
+        let (inset, cap_h) = {
+            let st = self.st.borrow();
+            (st.geo.inset(), f64::from(st.geo.capsule_h()))
+        };
+        let r = lerp(cap_h / 2.0, 26.0, open_t).min(size.1 / 2.0);
+        w.radius_css
+            .load_from_string(&format!(".island {{ border-radius: {r:.1}px; }}"));
         w.closed.set_opacity((1.0 - open_t * 2.0).clamp(0.0, 1.0));
         w.closed.set_visible(open_t < 0.5);
         w.open.set_opacity(((open_t - 0.4) * 2.5).clamp(0.0, 1.0));
         w.open.set_visible(open_t > 0.4);
         // Seule l'île reçoit les événements ; les marges d'ombre sont traversées.
         if let Some(surface) = w.window.surface() {
-            let rect = gtk4::cairo::RectangleInt::new(SHADOW_SIDE, 0, iw, ih);
+            let rect = gtk4::cairo::RectangleInt::new(
+                SHADOW_SIDE,
+                i32::try_from(inset).unwrap_or(0),
+                iw,
+                ih,
+            );
             surface.set_input_region(Some(&gtk4::cairo::Region::create_rectangle(&rect)));
         }
     }
@@ -1233,8 +1348,19 @@ fn header_tab(icon: Icon, name: &'static str) -> (gtk4::Button, &'static str) {
     (b, name)
 }
 
-pub fn build(application: &gtk4::Application) {
+pub fn build(application: &gtk4::Application, overrides: crate::config::Overrides) {
+    // Réglages persistants (illisibles : valeurs par défaut, fichier mis de côté).
+    let settings = config::default_dir()
+        .and_then(|d| config::load(&d).ok())
+        .map(|(s, _)| s)
+        .unwrap_or_default();
+    let screen_w = gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_downcast::<gdk::Monitor>()
+        .and_then(|m| u32::try_from(m.geometry().width()).ok());
+    let geo = config::resolve(&settings, overrides, config::detect_panel(screen_w));
     let radius_css = gtk4::CssProvider::new();
+    let geo_css = gtk4::CssProvider::new();
     let glow_css = gtk4::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
         let css = gtk4::CssProvider::new();
@@ -1244,7 +1370,7 @@ pub fn build(application: &gtk4::Application) {
             &css,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        for p in [&radius_css, &glow_css] {
+        for p in [&radius_css, &geo_css, &glow_css] {
             gtk4::style_context_add_provider_for_display(
                 &display,
                 p,
@@ -1256,6 +1382,7 @@ pub fn build(application: &gtk4::Application) {
         eq_on: Cell::new(false),
         ring_frac: Cell::new(0.0),
         ring_alert: Cell::new(false),
+        dot_pulse: Cell::new(false),
         mode: Cell::new(RightMode::None),
         start: Instant::now(),
     });
@@ -1273,6 +1400,16 @@ pub fn build(application: &gtk4::Application) {
         window.set_layer(Layer::Overlay);
         window.set_namespace(Some("islet"));
         window.set_anchor(Edge::Top, true);
+        // Débogage / captures : décale la fenêtre de N px depuis la gauche
+        // pour ne pas se superposer à une instance réelle déjà lancée.
+        if let Some(dx) = std::env::var("ISLET_DEBUG_LEFT")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|v| (0..=16_000).contains(v))
+        {
+            window.set_anchor(Edge::Left, true);
+            window.set_margin(Edge::Left, dx);
+        }
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
     }
@@ -1297,12 +1434,19 @@ pub fn build(application: &gtk4::Application) {
     let left_icon = IconView::new(Icon::Music, 22, 18);
     let left_art = gtk4::Picture::new();
     left_art.set_content_fit(gtk4::ContentFit::Cover);
-    left_art.set_size_request(24, 24);
     left_art.set_can_shrink(true);
-    left_art.add_css_class("art");
-    left_art.set_overflow(gtk4::Overflow::Hidden);
+    left_art.set_hexpand(true);
+    left_art.set_vexpand(true);
+    // Boîte à taille fixe : la pochette (256 px naturels) ne doit pas gonfler la capsule.
+    let art_clip = gtk4::Overlay::new();
+    art_clip.add_css_class("art");
+    art_clip.set_overflow(gtk4::Overflow::Hidden);
+    art_clip.set_halign(gtk4::Align::Center);
+    art_clip.set_valign(gtk4::Align::Center);
+    art_clip.set_child(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
+    art_clip.add_overlay(&left_art);
     left_stack.add_named(&left_icon.area, Some("icon"));
-    left_stack.add_named(&left_art, Some("art"));
+    left_stack.add_named(&art_clip, Some("art"));
     left_stack.set_valign(gtk4::Align::Center);
     let idle_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     idle_dot.add_css_class("idle-dot");
@@ -1331,6 +1475,14 @@ pub fn build(application: &gtk4::Application) {
                 }
                 RightMode::Ring => draw_ring(cr, w, h, v.ring_frac.get(), &c),
                 RightMode::Bar => draw_bar(cr, w, h, v.ring_frac.get(), &c),
+                RightMode::Dot => draw_dot(
+                    cr,
+                    w,
+                    h,
+                    v.start.elapsed().as_secs_f64(),
+                    v.dot_pulse.get(),
+                    &c,
+                ),
             }
         });
     }
@@ -1346,10 +1498,9 @@ pub fn build(application: &gtk4::Application) {
 
     // --- vue ouverte
     let open = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    open.set_size_request(OPEN_W as i32 - 48, OPEN_H as i32 - 12);
+    open.set_size_request(OPEN_W as i32 - 48, 200);
     open.set_halign(gtk4::Align::Center);
     open.set_valign(gtk4::Align::Start);
-    open.set_margin_top(12);
     open.set_margin_start(24);
     open.set_margin_end(24);
     open.set_visible(false);
@@ -1676,6 +1827,7 @@ pub fn build(application: &gtk4::Application) {
         left_icon,
         left_art,
         idle_dot,
+        fill: fill.clone(),
         center,
         right,
         big_art,
@@ -1708,6 +1860,7 @@ pub fn build(application: &gtk4::Application) {
         notif_status,
         set_status: set_status.clone(),
         radius_css,
+        geo_css,
         glow_css,
     };
     let app = Rc::new(App {
@@ -1726,7 +1879,7 @@ pub fn build(application: &gtk4::Application) {
             art_key: None,
             expanded: false,
             hover_gen: 0,
-            size: (IDLE_W, IDLE_H),
+            size: idle_size(&geo),
             open_t: 0.0,
             anim: None,
             animating: false,
@@ -1735,12 +1888,15 @@ pub fn build(application: &gtk4::Application) {
             vol_scheduled: false,
             demo: false,
             demo_no_media: false,
+            geo,
+            page: "media",
         }),
         w,
         vis,
         backend: handle,
     });
-    app.apply_size((IDLE_W, IDLE_H), 0.0);
+    app.apply_geometry();
+    app.apply_size(idle_size(&geo), 0.0);
     app.show_page("media");
     app.rebuild_notes();
     app.rebuild_notifs();

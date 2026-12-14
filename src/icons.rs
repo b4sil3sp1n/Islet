@@ -15,6 +15,11 @@ pub enum Icon {
     Bell,
     Timer,
     Note,
+    Calendar,
+    ChevLeft,
+    ChevRight,
+    Check,
+    Pencil,
     Gear,
     Prev,
     Next,
@@ -175,6 +180,56 @@ pub fn draw(cr: &Context, icon: Icon, w: i32, h: i32, c: &gdk::RGBA) {
             }
             cr.move_to(0.32, 0.70);
             cr.line_to(0.50, 0.70);
+            let _ = cr.stroke();
+        }
+        Icon::Calendar => {
+            cr.set_line_width(0.08);
+            rounded_rect(cr, 0.16, 0.22, 0.68, 0.62, 0.12);
+            let _ = cr.stroke();
+            cr.move_to(0.16, 0.42);
+            cr.line_to(0.84, 0.42);
+            let _ = cr.stroke();
+            for x in [0.34, 0.66] {
+                cr.move_to(x, 0.12);
+                cr.line_to(x, 0.28);
+                let _ = cr.stroke();
+            }
+            for (x, y) in [(0.34, 0.58), (0.50, 0.58), (0.66, 0.58), (0.34, 0.72)] {
+                cr.new_path();
+                cr.arc(x, y, 0.045, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        Icon::ChevLeft | Icon::ChevRight => {
+            cr.set_line_width(0.11);
+            let (a, b) = if icon == Icon::ChevLeft {
+                (0.60, 0.38)
+            } else {
+                (0.40, 0.62)
+            };
+            cr.move_to(a, 0.26);
+            cr.line_to(b, 0.50);
+            cr.line_to(a, 0.74);
+            let _ = cr.stroke();
+        }
+        Icon::Check => {
+            cr.set_line_width(0.11);
+            cr.move_to(0.24, 0.52);
+            cr.line_to(0.43, 0.70);
+            cr.line_to(0.78, 0.30);
+            let _ = cr.stroke();
+        }
+        Icon::Pencil => {
+            cr.set_line_width(0.07);
+            cr.move_to(0.22, 0.78);
+            cr.line_to(0.26, 0.60);
+            cr.line_to(0.64, 0.22);
+            cr.line_to(0.78, 0.36);
+            cr.line_to(0.40, 0.74);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.move_to(0.56, 0.30);
+            cr.line_to(0.70, 0.44);
             let _ = cr.stroke();
         }
         Icon::Gear => gear(cr),
