@@ -19,6 +19,7 @@ mod calendar;
 mod icons;
 mod notes;
 mod notifications;
+mod reminders;
 mod sanitize;
 mod store;
 mod timer;
