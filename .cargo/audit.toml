@@ -1,0 +1,5 @@
+# cargo-audit : seuls ces trois avis « unmaintained » sont tolérés, nommément.
+# Toute autre alerte (vulnérabilité, yanked, nouvel avis) fait échouer l'audit.
+# Justification et date de revue : voir deny.toml (réexamen au plus tard le 2027-03-14).
+[advisories]
+ignore = ["RUSTSEC-2026-0370", "RUSTSEC-2026-0371", "RUSTSEC-2026-0372"]

@@ -5,7 +5,17 @@ targets = [{ triple = "x86_64-unknown-linux-gnu" }, { triple = "aarch64-unknown-
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+# Trois avis « unmaintained » (pas des vulnérabilités) sur la pile zbus 5 :
+# zbus_names, zvariant, zvariant_derive. Aucun correctif n'existe ; la
+# migration vers zbus 6 demande une réécriture de backend.rs. Risque accepté
+# (code Rust sûr, entrées D-Bus bornées, voir SECURITY.md).
+# À RÉEXAMINER au plus tard le 2027-03-14 : retirer ces lignes si une version
+# maintenue existe, sinon prolonger avec une nouvelle justification.
+ignore = [
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained, pas de correctif ; revue 2027-03-14" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained, pas de correctif ; revue 2027-03-14" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained, pas de correctif ; revue 2027-03-14" },
+]
 
 [licenses]
 version = 2
