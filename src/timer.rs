@@ -2,6 +2,17 @@
 
 use std::time::Duration;
 
+/// Temps depuis le démarrage de la machine, **suspension incluse**
+/// (`CLOCK_BOOTTIME`). `Instant` (CLOCK_MONOTONIC) ne compte pas la veille :
+/// un minuteur de 5 min suspendu 10 min ne se terminerait pas à la reprise.
+pub fn boottime() -> Duration {
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    Duration::new(
+        u64::try_from(ts.tv_sec).unwrap_or(0),
+        u32::try_from(ts.tv_nsec).unwrap_or(0),
+    )
+}
+
 /// Durées présélectionnées autorisées (minutes).
 pub const PRESET_RANGE: std::ops::RangeInclusive<u32> = 1..=25;
 /// Durée totale maximale (secondes) après des appels répétés à « +1 ».
@@ -204,6 +215,34 @@ mod tests {
         t.add_minute();
         assert_eq!(t.status(), Status::Running);
         assert_eq!(t.label(), "01:00");
+    }
+
+    #[test]
+    fn boottime_is_monotonic_and_nonzero() {
+        let a = boottime();
+        let b = boottime();
+        assert!(a > Duration::ZERO);
+        assert!(b >= a);
+    }
+
+    #[test]
+    fn boottime_covers_monotonic() {
+        // BOOTTIME >= MONOTONIC (écart = temps passé en veille).
+        let i = std::time::Instant::now();
+        let b0 = boottime();
+        std::thread::sleep(Duration::from_millis(20));
+        let b1 = boottime();
+        assert!(b1 - b0 >= i.elapsed().saturating_sub(Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn long_suspend_gap_finishes_once() {
+        // Un saut d'horloge (veille) injecté d'un coup termine le minuteur.
+        let mut t = Timer::new();
+        t.start_minutes(5).unwrap();
+        assert!(t.advance(secs(3600)));
+        assert!(!t.advance(secs(3600)));
+        assert_eq!(t.status(), Status::Finished);
     }
 
     #[test]

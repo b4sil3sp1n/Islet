@@ -815,6 +815,7 @@ dependencies = [
  "async-channel",
  "gtk4",
  "gtk4-layer-shell",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -48,7 +48,7 @@ struct State {
     notifs: NotifStore,
     notif_server: Option<bool>,
     timer: Timer,
-    last_timer_tick: Instant,
+    last_timer_tick: Duration,
     notes: Option<NoteStore>,
     notes_msg: String,
     flash: Option<(Flash, Instant)>,
@@ -725,11 +725,12 @@ fn ensure_housekeeping(app: &Rc<App>) {
     let app = Rc::clone(app);
     glib::timeout_add_local(Duration::from_millis(60), move || {
         let now = Instant::now();
+        let boot = crate::timer::boottime();
         let mut finished = false;
         let (need, flash_expired) = {
             let mut st = app.st.borrow_mut();
-            let dt = now.saturating_duration_since(st.last_timer_tick);
-            st.last_timer_tick = now;
+            let dt = boot.saturating_sub(st.last_timer_tick);
+            st.last_timer_tick = boot;
             finished = st.timer.advance(dt) || finished;
             let expired = st.flash.as_ref().is_some_and(|(_, u)| *u <= now);
             if expired {
@@ -1101,7 +1102,7 @@ pub fn build(application: &gtk4::Application) {
             notifs: NotifStore::default(),
             notif_server: None,
             timer: Timer::new(),
-            last_timer_tick: Instant::now(),
+            last_timer_tick: crate::timer::boottime(),
             notes: store,
             notes_msg: notes_msg_text,
             flash: None,
@@ -1212,7 +1213,7 @@ pub fn build(application: &gtk4::Application) {
                 btn.connect_clicked(move |_| {
                     {
                         let mut st = a.st.borrow_mut();
-                        st.last_timer_tick = Instant::now();
+                        st.last_timer_tick = crate::timer::boottime();
                         let _ = st.timer.start_minutes(min);
                     }
                     a.refresh();
@@ -1224,7 +1225,7 @@ pub fn build(application: &gtk4::Application) {
             {
                 let mut st = a.st.borrow_mut();
                 if matches!(st.timer.status(), Status::Idle | Status::Finished) {
-                    st.last_timer_tick = Instant::now();
+                    st.last_timer_tick = crate::timer::boottime();
                 }
                 st.timer.add_minute();
             }
@@ -1234,7 +1235,7 @@ pub fn build(application: &gtk4::Application) {
         pause_btn.connect_clicked(move |_| {
             {
                 let mut st = a.st.borrow_mut();
-                st.last_timer_tick = Instant::now();
+                st.last_timer_tick = crate::timer::boottime();
                 st.timer.toggle_pause();
             }
             a.refresh();
