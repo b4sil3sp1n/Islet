@@ -1150,8 +1150,13 @@ pub fn build(application: &gtk4::Application) {
         let click = gtk4::GestureClick::new();
         let a = Rc::clone(&app);
         click.connect_released(move |_, _, _, _| {
-            let ex = a.st.borrow().expanded;
-            a.st.borrow_mut().hover_gen = a.st.borrow().hover_gen.wrapping_add(1);
+            let ex = {
+                // Un seul emprunt : `borrow_mut()` + `borrow()` dans la même
+                // instruction panique (RefCell déjà emprunté).
+                let mut st = a.st.borrow_mut();
+                st.hover_gen = st.hover_gen.wrapping_add(1);
+                st.expanded
+            };
             a.set_expanded(!ex);
         });
         // Phase « bubble » : les boutons enfants gardent la priorité.
