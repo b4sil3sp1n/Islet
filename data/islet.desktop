@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Islet
+GenericName=Dynamic Island
+Comment=Une Dynamic Island pour Linux (Wayland)
+Exec=islet
+Icon=audio-x-generic
+Terminal=false
+Categories=Utility;GTK;
+StartupNotify=false
