@@ -3,7 +3,7 @@
 //! Les titres, artistes, notifications et URLs de pochette viennent d'autres
 //! processus : ils sont considérés comme hostiles.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
 /// Longueur maximale (en caractères) d'un titre ou d'un artiste.
@@ -17,12 +17,15 @@ pub const MAX_ART_BYTES: usize = 4 * 1024 * 1024;
 /// Dimension maximale d'une pochette (pixels, par côté).
 pub const MAX_ART_DIM: u32 = 4096;
 
-/// Caractères invisibles ou de contrôle bidirectionnel à supprimer.
-fn is_forbidden(c: char) -> bool {
+/// Caractères invisibles, de formatage ou de contrôle bidirectionnel à supprimer.
+pub fn is_forbidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
+            | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
+            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+            | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E0FFF}')
 }
 
 /// Nettoie un texte : retours à la ligne et tabulations deviennent des
@@ -113,14 +116,55 @@ pub fn percent_decode(s: &str) -> Option<String> {
 }
 
 fn ipv4_is_public(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
-        || ip.octets()[0] == 0
-        || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])))
+        || ip.is_documentation()
+        || o[0] == 0
+        || o[0] >= 240
+        || (o[0] == 100 && (64..128).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 198 && (18..20).contains(&o[1])))
+}
+
+fn ipv6_is_public(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return ipv4_is_public(v4);
+    }
+    let s = ip.segments();
+    // NAT64 (64:ff9b::/96) et 6to4 (2002::/16) : on contrôle l'IPv4 embarquée.
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) {
+        let [a, b] = s[6].to_be_bytes();
+        let [c, d] = s[7].to_be_bytes();
+        return ipv4_is_public(Ipv4Addr::new(a, b, c, d));
+    }
+    if s[0] == 0x2002 {
+        let [a, b] = s[1].to_be_bytes();
+        let [c, d] = s[2].to_be_bytes();
+        return ipv4_is_public(Ipv4Addr::new(a, b, c, d));
+    }
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (s[0] & 0xfe00) == 0xfc00 // unique-local fc00::/7
+        || (s[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+        || (s[0] & 0xffc0) == 0xfec0 // site-local (obsolète)
+        || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+        || s[0] == 0x0100 && s[1..4].iter().all(|x| *x == 0)) // discard 100::/64
+}
+
+/// Vrai si l'adresse est routable publiquement (ni boucle locale, ni privée,
+/// ni lien local, ni CGNAT, ni multicast, ni réservée). Sert de garde SSRF
+/// après résolution DNS (voir `art.rs`).
+pub fn ip_is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => ipv4_is_public(v4),
+        IpAddr::V6(v6) => ipv6_is_public(v6),
+    }
 }
 
 fn host_is_acceptable(host: &str) -> bool {
@@ -256,6 +300,70 @@ mod tests {
     fn clean_removes_controls_and_bidi() {
         assert_eq!(clean_text("a\u{202E}b\u{0}c\nd\te", 50), "abc d e");
         assert_eq!(clean_text("  x   y  ", 50), "x y");
+    }
+
+    #[test]
+    fn clean_removes_extended_invisibles_but_keeps_emoji() {
+        for bad in [
+            "\u{061C}",
+            "\u{2028}",
+            "\u{2029}",
+            "\u{206A}",
+            "\u{2066}",
+            "\u{00AD}",
+            "\u{E0041}",
+            "\u{180E}",
+            "\u{3164}",
+        ] {
+            assert_eq!(clean_text(&format!("a{bad}b"), 50), "ab", "{bad:?}");
+        }
+        // ZWJ et sélecteur de variation : séquences d'emoji légitimes.
+        assert_eq!(
+            clean_text("👨\u{200D}👩 ❤\u{FE0F}", 50),
+            "👨\u{200D}👩 ❤\u{FE0F}"
+        );
+    }
+
+    #[test]
+    fn ip_policy() {
+        let ok = [
+            "8.8.8.8",
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "::ffff:8.8.8.8",
+        ];
+        let bad = [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "198.18.0.1",
+            "192.0.2.1",
+            "240.0.0.1",
+            "::1",
+            "::",
+            "fe80::1",
+            "fc00::1",
+            "fd12::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::1",
+            "2001:db8::1",
+            "fec0::1",
+        ];
+        for s in ok {
+            assert!(ip_is_public(s.parse().unwrap()), "{s}");
+        }
+        for s in bad {
+            assert!(!ip_is_public(s.parse().unwrap()), "{s}");
+        }
     }
 
     #[test]

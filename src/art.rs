@@ -3,10 +3,14 @@
 //! - HTTPS uniquement, aucune redirection suivie, délai global de 8 s ;
 //! - corps limité à 4 Mio, format PNG/JPEG vérifié par signature + dimensions.
 
-use crate::sanitize::{ArtSource, MAX_ART_BYTES, image_is_acceptable};
+use crate::sanitize::{ArtSource, MAX_ART_BYTES, image_is_acceptable, ip_is_public};
 use std::fs::File;
 use std::io::Read;
 use std::time::Duration;
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 fn load_file(path: &std::path::Path) -> Option<Vec<u8>> {
     // Refus des non-fichiers (FIFO, périphériques) avant ouverture.
@@ -25,14 +29,46 @@ fn load_file(path: &std::path::Path) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// Résolveur anti-SSRF / anti-DNS-rebinding : les adresses retournées par le
+/// DNS sont filtrées *avant* la connexion (et ce sont elles qui sont utilisées
+/// pour se connecter), donc un nom public qui pointe vers 127.0.0.1, le LAN ou
+/// les métadonnées cloud (169.254.169.254) est refusé.
+#[derive(Debug, Default)]
+struct PublicOnlyResolver {
+    inner: DefaultResolver,
+}
+
+impl Resolver for PublicOnlyResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let all = self.inner.resolve(uri, config, timeout)?;
+        let mut out = self.empty();
+        for a in all.iter().filter(|a| ip_is_public(a.ip())) {
+            out.push(*a);
+        }
+        if out.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(out)
+    }
+}
+
 fn load_https(url: &str) -> Option<Vec<u8>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(8)))
         .user_agent("islet-linux")
-        .build()
-        .into();
+        .build();
+    let agent = ureq::Agent::with_parts(
+        config,
+        DefaultConnector::default(),
+        PublicOnlyResolver::default(),
+    );
     let mut resp = agent
         .get(url)
         .header("Accept", "image/png, image/jpeg")
@@ -80,6 +116,31 @@ mod tests {
         v.extend(64u32.to_be_bytes());
         std::fs::write(&p, &v).unwrap();
         assert_eq!(load(&ArtSource::File(p)), Some(v));
+    }
+
+    #[test]
+    fn resolver_refuses_loopback_and_private_names() {
+        // `localhost` et les littéraux sont résolus sans réseau externe.
+        let r = PublicOnlyResolver::default();
+        let cfg = Config::default();
+        for u in [
+            "https://localhost/a.png",
+            "https://127.0.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://169.254.169.254/a.png",
+            "https://10.0.0.1/a.png",
+        ] {
+            let uri: Uri = u.parse().unwrap();
+            use ureq::unversioned::transport::time::Duration as D;
+            const ND: D = D::NotHappening;
+            let t = NextTimeout {
+                after: ND,
+                reason: ureq::Timeout::Global,
+                per_read: None,
+                per_write: None,
+            };
+            assert!(r.resolve(&uri, &cfg, t).is_err(), "{u}");
+        }
     }
 
     /// Test réseau manuel : `cargo test -- --ignored`.
