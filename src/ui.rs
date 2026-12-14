@@ -1352,6 +1352,24 @@ impl App {
         let dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
             .join(format!("islet-demo-{}", std::process::id()));
+        // Dossiers de démonstration laissés par des instances tuées (SIGTERM) :
+        // retire ceux dont le processus n'existe plus.
+        if let Some(parent) = dir.parent()
+            && let Ok(rd) = std::fs::read_dir(parent)
+        {
+            for ent in rd.flatten() {
+                let name = ent.file_name();
+                let stale = name
+                    .to_str()
+                    .and_then(|n| n.strip_prefix("islet-demo-"))
+                    .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    .is_some_and(|p| !std::path::Path::new("/proc").join(p).exists());
+                let is_dir = ent.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink());
+                if stale && is_dir {
+                    let _ = std::fs::remove_dir_all(ent.path());
+                }
+            }
+        }
         let Ok((mut store, _)) = AgendaStore::open(&dir) else {
             return;
         };
