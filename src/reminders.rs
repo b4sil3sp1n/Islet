@@ -418,6 +418,7 @@ impl Ledger {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.fired.len()
     }
@@ -583,7 +584,15 @@ pub struct Alert {
     /// Prochain rappel répété, en `CLOCK_BOOTTIME` (insensible aux sauts
     /// d'horloge, veille comprise).
     pub next_at: Option<Duration>,
+    /// Reportée : masquée jusqu'à la prochaine répétition.
+    pub snoozed: bool,
+    /// Fin d'affichage des alertes non rouges (`CLOCK_BOOTTIME`) ; le rouge
+    /// reste jusqu'à acquittement.
+    pub expires: Option<Duration>,
 }
+
+/// Durée pendant laquelle une alerte verte/jaune reste dans la liste.
+pub const CARD_LIFETIME_SECS: u64 = 120;
 
 impl Alert {
     pub fn new(r: &Reminder, boot: Duration) -> Self {
@@ -596,7 +605,14 @@ impl Alert {
             title: r.title.clone(),
             repeats: 0,
             next_at: b.repeat_secs.map(|s| boot + Duration::from_secs(s)),
+            snoozed: false,
+            expires: (r.level != Level::Red)
+                .then(|| boot + Duration::from_secs(CARD_LIFETIME_SECS)),
         }
+    }
+
+    pub fn expired(&self, boot: Duration) -> bool {
+        self.expires.is_some_and(|t| boot >= t)
     }
 
     pub fn due(&self, boot: Duration) -> bool {
@@ -607,6 +623,7 @@ impl Alert {
     pub fn on_repeat(&mut self, boot: Duration) {
         let b = behavior(self.level);
         self.repeats = self.repeats.saturating_add(1);
+        self.snoozed = false;
         self.next_at = match b.repeat_secs {
             Some(s) if self.repeats < b.max_repeats => Some(boot + Duration::from_secs(s)),
             _ => None,
@@ -615,6 +632,7 @@ impl Alert {
 
     pub fn snooze(&mut self, boot: Duration) {
         self.next_at = Some(boot + Duration::from_secs(SNOOZE_SECS));
+        self.snoozed = true;
         self.repeats = 0;
     }
 }
@@ -888,8 +906,11 @@ mod tests {
         // événement avec fin : actif jusqu'à la fin
         let mut long = ev(2, start, Level::Yellow);
         long.end = Some(start + 7200);
-        let mut pol = Policy::default();
-        pol.yellow = vec![0];
+        let pol = Policy {
+            green: vec![],
+            yellow: vec![0],
+            red: vec![],
+        };
         let p = run(&[long], &pol, NOLIM, &mut l, start + 3600);
         assert_eq!(p.deliver.len(), 1);
     }
@@ -929,10 +950,11 @@ mod tests {
             ev(3, start, Level::Green),
             ev(4, start, Level::Red),
         ];
-        let mut pol = Policy::default();
-        pol.green = vec![10];
-        pol.yellow = vec![10];
-        pol.red = vec![10];
+        let pol = Policy {
+            green: vec![10],
+            yellow: vec![10],
+            red: vec![10],
+        };
         let lim = Limits {
             per_day: 2,
             per_week: 0,
@@ -950,9 +972,11 @@ mod tests {
     fn red_ignores_limits_but_counts() {
         let (_t, mut l) = ledger();
         let start = at(2026, 12, 20, 10, 0);
-        let mut pol = Policy::default();
-        pol.red = vec![10];
-        pol.green = vec![10];
+        let pol = Policy {
+            green: vec![10],
+            yellow: vec![],
+            red: vec![10],
+        };
         let evs = [
             ev(1, start, Level::Red),
             ev(2, start, Level::Red),
@@ -972,8 +996,11 @@ mod tests {
     #[test]
     fn day_limit_resets_at_local_midnight_with_dst() {
         let (_t, mut l) = ledger();
-        let mut pol = Policy::default();
-        pol.green = vec![0];
+        let pol = Policy {
+            green: vec![0],
+            yellow: vec![],
+            red: vec![],
+        };
         let lim = Limits {
             per_day: 1,
             per_week: 0,
@@ -1002,8 +1029,11 @@ mod tests {
     #[test]
     fn week_limit_spans_days_and_resets_on_monday() {
         let (_t, mut l) = ledger();
-        let mut pol = Policy::default();
-        pol.green = vec![0];
+        let pol = Policy {
+            green: vec![0],
+            yellow: vec![],
+            red: vec![],
+        };
         let lim = Limits {
             per_day: 0,
             per_week: 3,
@@ -1041,8 +1071,11 @@ mod tests {
     #[test]
     fn day_and_week_limits_combine() {
         let (_t, mut l) = ledger();
-        let mut pol = Policy::default();
-        pol.yellow = vec![0];
+        let pol = Policy {
+            green: vec![],
+            yellow: vec![0],
+            red: vec![],
+        };
         let lim = Limits {
             per_day: 2,
             per_week: 3,
@@ -1075,8 +1108,11 @@ mod tests {
     fn zero_means_unlimited_and_sanitised_caps() {
         let (_t, mut l) = ledger();
         let start = at(2026, 12, 20, 10, 0);
-        let mut pol = Policy::default();
-        pol.green = vec![10];
+        let pol = Policy {
+            green: vec![10],
+            yellow: vec![],
+            red: vec![],
+        };
         let evs: Vec<Event> = (1..=30).map(|i| ev(i, start, Level::Green)).collect();
         assert_eq!(
             run(&evs, &pol, NOLIM, &mut l, start - 600).deliver.len(),
@@ -1336,6 +1372,32 @@ mod tests {
         assert!(a.due(later));
         a.on_repeat(later);
         assert!(!a.due(later));
+    }
+
+    #[test]
+    fn snooze_hides_until_next_repeat_and_cards_expire() {
+        let r = Reminder {
+            event_id: 1,
+            start: 1,
+            lead: 1,
+            level: Level::Red,
+            due_at: 0,
+            title: "t".into(),
+        };
+        let b = Duration::from_secs(10);
+        let mut a = Alert::new(&r, b);
+        assert!(!a.snoozed && !a.expired(b + Duration::from_secs(99_999)));
+        a.snooze(b);
+        assert!(a.snoozed);
+        a.on_repeat(b + Duration::from_secs(SNOOZE_SECS));
+        assert!(!a.snoozed);
+        let g = Reminder {
+            level: Level::Green,
+            ..r
+        };
+        let a = Alert::new(&g, b);
+        assert!(!a.expired(b));
+        assert!(a.expired(b + Duration::from_secs(CARD_LIFETIME_SECS)));
     }
 
     #[test]

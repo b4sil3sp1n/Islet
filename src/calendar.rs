@@ -149,16 +149,6 @@ pub fn fmt_hm(ts: i64, tz: &TimeZone) -> String {
     )
 }
 
-/// « 14 décembre 2026 ».
-pub fn fmt_long(d: Date) -> String {
-    let m = usize::try_from(d.month() - 1)
-        .ok()
-        .and_then(|i| MONTHS_FR.get(i))
-        .copied()
-        .unwrap_or("?");
-    format!("{} {} {}", d.day(), m, d.year())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +263,5 @@ mod tests {
     #[test]
     fn formatting() {
         assert_eq!(fmt_date(d(2026, 3, 5)), "2026-03-05");
-        assert_eq!(fmt_long(d(2026, 12, 14)), "14 décembre 2026");
     }
 }

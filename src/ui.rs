@@ -1,5 +1,8 @@
 //! Interface GTK4 : île fermée (compacte) et ouverte, animations, pages.
 
+mod agenda;
+
+use crate::agenda::Level;
 use crate::autostart;
 use crate::backend::{self, Command, Event, Handle, MediaInfo};
 use crate::battery::{Battery, ChargeState};
@@ -20,11 +23,11 @@ use std::time::{Duration, Instant};
 
 const OPEN_W: f64 = 620.0;
 /// Hauteur de la carte ouverte sous le bas du panneau, selon la page.
-fn open_body_h(page: &str) -> f64 {
+fn open_body_h(page: &str, alerts: usize) -> f64 {
     match page {
-        "agenda" => 318.0,
-        "settings" => 300.0,
-        "alert" => 210.0,
+        "agenda" => 332.0,
+        "settings" => 350.0,
+        "alert" => 100.0 + 106.0 * alerts.clamp(1, 2) as f64,
         _ => 236.0,
     }
 }
@@ -44,6 +47,8 @@ enum Flash {
     Volume,
     Plug,
     TimerDone,
+    /// Rappel d'agenda : niveau (couleur) et texte de la pilule.
+    Reminder(Level, String),
 }
 
 /// Contenu de la zone droite de la pilule fermée.
@@ -94,6 +99,12 @@ struct State {
     /// Démonstration d'un état sans lecture (`ISLET_DEBUG_CLOSED=idle`).
     demo_no_media: bool,
     geo: Geometry,
+    settings: crate::config::Settings,
+    overrides: crate::config::Overrides,
+    detected: Option<crate::config::PanelInfo>,
+    ag: agenda::AgendaState,
+    /// Le pointeur est sur l'île.
+    inside: bool,
     /// Page affichée dans l'île ouverte (nom de la pile).
     page: &'static str,
 }
@@ -135,6 +146,7 @@ struct Widgets {
     notes_list: gtk4::Box,
     notes_count: gtk4::Label,
     notes_msg: gtk4::Label,
+    ag: agenda::AgendaWidgets,
     notif_list: gtk4::Box,
     notif_count: gtk4::Label,
     notif_status: gtk4::Label,
@@ -196,9 +208,9 @@ fn idle_size(geo: &Geometry) -> (f64, f64) {
 
 /// Carte ouverte : démarre à la hauteur de la capsule et se déploie sous le
 /// panneau.
-fn open_size(geo: &Geometry, page: &str) -> (f64, f64) {
+fn open_size(geo: &Geometry, page: &str, alerts: usize) -> (f64, f64) {
     let under = geo.panel_bottom().saturating_sub(geo.inset());
-    (OPEN_W, f64::from(under) + open_body_h(page))
+    (OPEN_W, f64::from(under) + open_body_h(page, alerts))
 }
 
 fn fmt_mmss(secs: u32) -> String {
@@ -425,11 +437,22 @@ fn demo_art() -> Option<gdk::MemoryTexture> {
 
 impl App {
     fn live_flash(&self) -> Option<Flash> {
-        let st = self.st.borrow();
-        st.flash
-            .as_ref()
-            .filter(|(_, until)| *until > Instant::now())
-            .map(|(f, _)| f.clone())
+        let live = {
+            let st = self.st.borrow();
+            st.flash
+                .as_ref()
+                .filter(|(_, until)| *until > Instant::now())
+                .map(|(f, _)| f.clone())
+        };
+        // Une alerte rouge non acquittée garde la pilule allumée.
+        live.or_else(|| self.red_flash())
+    }
+
+    /// Le focus clavier est dans un champ de saisie d'une fenêtre active.
+    fn typing(&self) -> bool {
+        self.w.window.is_active()
+            && gtk4::prelude::RootExt::focus(&self.w.window)
+                .is_some_and(|f| f.dynamic_cast_ref::<gtk4::Editable>().is_some())
     }
 
     fn set_flash(self: &Rc<Self>, f: Flash, secs: u64) {
@@ -438,7 +461,25 @@ impl App {
         ensure_housekeeping(self);
     }
 
-    fn show_page(&self, name: &str) {
+    fn show_page(self: &Rc<Self>, name: &str) {
+        let name: &'static str = match name {
+            "notifs" => "notifs",
+            "timer" => "timer",
+            "notes" => "notes",
+            "agenda" => "agenda",
+            "alert" => "alert",
+            "settings" => "settings",
+            _ => "media",
+        };
+        self.st.borrow_mut().page = name;
+        if name == "agenda" {
+            self.rebuild_agenda();
+        }
+        if name == "alert" {
+            self.rebuild_alerts();
+        }
+        self.apply_geometry();
+        self.refresh();
         self.w.pages.set_visible_child_name(name);
         for (n, b) in &self.w.tabs {
             if *n == name {
@@ -498,6 +539,17 @@ impl App {
         let (icon, text, ring, tone, alert): (Option<Icon>, String, Option<f64>, &str, bool) =
             match &flash {
                 Some(Flash::Notification(s)) => (Some(Icon::Bell), s.clone(), None, "notif", false),
+                Some(Flash::Reminder(l, s)) => (
+                    Some(Icon::Calendar),
+                    s.clone(),
+                    None,
+                    match l {
+                        Level::Green => "lvl-green",
+                        Level::Yellow => "lvl-yellow",
+                        Level::Red => "lvl-red",
+                    },
+                    false,
+                ),
                 Some(Flash::TimerDone) => (
                     Some(Icon::Timer),
                     "Terminé".into(),
@@ -545,7 +597,16 @@ impl App {
         let show_media = flash.is_none() && !timer_active && has_media;
         let activity = icon.is_some() || show_media;
         let is_volume = matches!(flash, Some(Flash::Volume));
-        for t in ["timer", "notif", "battery", "alert", "volume"] {
+        for t in [
+            "timer",
+            "notif",
+            "battery",
+            "alert",
+            "volume",
+            "lvl-green",
+            "lvl-yellow",
+            "lvl-red",
+        ] {
             let c = format!("tone-{t}");
             if t == tone {
                 w.closed.add_css_class(&c);
@@ -572,7 +633,14 @@ impl App {
         vis.eq_on.set(show_media && playing);
         vis.ring_frac.set(ring.unwrap_or(0.0));
         vis.ring_alert.set(alert);
-        let mode = if ring.is_some() {
+        let reminder = match &flash {
+            Some(Flash::Reminder(l, _)) => Some(*l),
+            _ => None,
+        };
+        vis.dot_pulse.set(reminder == Some(Level::Red));
+        let mode = if reminder.is_some() {
+            RightMode::Dot
+        } else if ring.is_some() {
             if is_volume {
                 RightMode::Bar
             } else {
@@ -682,7 +750,11 @@ impl App {
         w.notif_status
             .set_visible(notif_n == 0 && st.notif_server == Some(false));
         let target = if st.expanded {
-            open_size(&st.geo, st.page)
+            open_size(
+                &st.geo,
+                st.page,
+                st.ag.alerts.iter().filter(|a| !a.snoozed).count(),
+            )
         } else if activity {
             let cap = i32::try_from(st.geo.capsule_h()).unwrap_or(28);
             let side = (cap * 4 / 10).clamp(6, 16);
@@ -783,9 +855,13 @@ impl App {
 
     /// Applique la géométrie (hauteur de capsule, décalage, polices, icônes).
     fn apply_geometry(&self) {
-        let (geo, page) = {
+        let (geo, page, n_alerts) = {
             let st = self.st.borrow();
-            (st.geo, st.page)
+            (
+                st.geo,
+                st.page,
+                st.ag.alerts.iter().filter(|a| !a.snoozed).count(),
+            )
         };
         let w = &self.w;
         let cap = i32::try_from(geo.capsule_h()).unwrap_or(28);
@@ -793,8 +869,10 @@ impl App {
         w.island.set_margin_top(inset);
         let under = i32::try_from(geo.panel_bottom().saturating_sub(geo.inset())).unwrap_or(0);
         w.open.set_margin_top(under + 8);
-        w.open
-            .set_size_request(OPEN_W as i32 - 48, (open_body_h(page) as i32 - 8).max(100));
+        w.open.set_size_request(
+            OPEN_W as i32 - 48,
+            (open_body_h(page, n_alerts) as i32 - 8).max(100),
+        );
         let ico = (cap - 6).clamp(12, 24);
         w.left_icon.area.set_content_width(ico);
         w.left_icon.area.set_content_height(ico);
@@ -853,6 +931,9 @@ impl App {
             }
             st.expanded = v;
         }
+        if v && self.has_visible_red() {
+            self.show_page("alert");
+        }
         if v {
             // Acquitte l'alerte de fin de minuteur.
             let done = matches!(self.st.borrow().flash, Some((Flash::TimerDone, _)));
@@ -880,7 +961,7 @@ impl App {
                 return;
             }
             // Ne ferme pas pendant une saisie.
-            if !open && app.w.notes_entry.has_focus() {
+            if !open && app.typing() {
                 return;
             }
             app.set_expanded(open);
@@ -1215,10 +1296,17 @@ impl App {
         if !(closed == Some("idle") || open == Some("idle")) {
             self.demo_media();
         }
+        self.demo_agenda(open, closed);
         self.rebuild_notes();
         self.rebuild_notifs();
         if let Some(c) = closed {
             let f = match c {
+                "reminder-green" => Some(Flash::Reminder(Level::Green, "Yoga · 10 min".into())),
+                "reminder-yellow" => Some(Flash::Reminder(
+                    Level::Yellow,
+                    "Point d'équipe · 10 min".into(),
+                )),
+                "reminder-red" => Some(Flash::Reminder(Level::Red, "Soutenance · 10 min".into())),
                 "volume" => Some(Flash::Volume),
                 "battery" => Some(Flash::Plug),
                 "notification" => Some(Flash::Notification("Léa : on se retrouve ?".into())),
@@ -1235,12 +1323,138 @@ impl App {
                 "notes" => "notes",
                 "notifications" => "notifs",
                 "settings" => "settings",
+                "agenda" | "agenda-form" => "agenda",
+                "alert" => "alert",
                 _ => "media",
             };
             self.show_page(page);
+            if tab == "agenda-form" {
+                let first = self
+                    .st
+                    .borrow()
+                    .ag
+                    .events()
+                    .iter()
+                    .find(|e| e.level == Level::Red)
+                    .map(|e| e.id);
+                self.open_form(first);
+            }
             self.st.borrow_mut().expanded = true;
         }
         self.refresh();
+    }
+}
+
+impl App {
+    /// Événements factices autour d'aujourd'hui (démonstration seulement).
+    fn demo_agenda(self: &Rc<Self>, open: Option<&str>, closed: Option<&str>) {
+        use crate::agenda::{AgendaStore, Draft};
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+            .join(format!("islet-demo-{}", std::process::id()));
+        let Ok((mut store, _)) = AgendaStore::open(&dir) else {
+            return;
+        };
+        let tz = crate::calendar::system_tz();
+        let now = agenda::now_unix();
+        let today = crate::calendar::date_of(now, &tz).unwrap_or(self.today_date());
+        let at = |days: i64, h: i8, m: i8| {
+            crate::calendar::add_days(today, days)
+                .and_then(|d| crate::calendar::compose(d, h, m, &tz))
+                .unwrap_or(now)
+        };
+        let mk = |title: &str, note: &str, start: i64, end: Option<i64>, level| Draft {
+            title: title.into(),
+            note: note.into(),
+            start,
+            end,
+            level,
+            reminders: None,
+        };
+        for d in [
+            mk(
+                "Soutenance de projet",
+                "Salle B204 · apporter les diapositives",
+                at(0, 9, 30),
+                Some(at(0, 10, 30)),
+                Level::Red,
+            ),
+            mk(
+                "Point d'équipe",
+                "Revue des tickets de la semaine",
+                at(0, 14, 0),
+                None,
+                Level::Yellow,
+            ),
+            mk(
+                "Cours de yoga",
+                "",
+                at(0, 18, 30),
+                Some(at(0, 19, 30)),
+                Level::Green,
+            ),
+            mk("Déjeuner avec Léa", "", at(1, 12, 15), None, Level::Green),
+            mk(
+                "Rendez-vous médecin",
+                "Carnet de santé",
+                at(2, 8, 0),
+                None,
+                Level::Yellow,
+            ),
+            mk(
+                "Rendu du rapport",
+                "Dernier délai",
+                at(3, 23, 0),
+                None,
+                Level::Red,
+            ),
+            mk("Atelier d'écriture", "", at(3, 10, 0), None, Level::Green),
+            mk(
+                "Anniversaire de Paul",
+                "",
+                at(5, 19, 0),
+                None,
+                Level::Yellow,
+            ),
+            mk("Facture électricité", "", at(-2, 9, 0), None, Level::Yellow),
+            mk("Réunion de service", "", at(7, 11, 0), None, Level::Yellow),
+            mk("Dentiste", "", at(9, 16, 30), None, Level::Red),
+        ] {
+            let _ = store.add(&d);
+        }
+        let ev_id = store
+            .events()
+            .iter()
+            .find(|e| e.level == Level::Red)
+            .map(|e| e.id);
+        {
+            let mut st = self.st.borrow_mut();
+            st.ag.store = Some(store);
+            st.ag.msg.clear();
+            if open == Some("alert") || closed.is_some_and(|c| c.starts_with("reminder")) {
+                let boot = crate::timer::boottime();
+                let mk = |level, title: &str, mins: i64| crate::reminders::Reminder {
+                    event_id: ev_id.unwrap_or(1),
+                    start: now + mins * 60,
+                    lead: u32::try_from(mins).unwrap_or(10),
+                    level,
+                    due_at: now,
+                    title: title.into(),
+                };
+                st.ag.alerts.push(crate::reminders::Alert::new(
+                    &mk(Level::Red, "Soutenance de projet", 10),
+                    boot,
+                ));
+                if open == Some("alert") {
+                    st.ag.alerts.push(crate::reminders::Alert::new(
+                        &mk(Level::Yellow, "Point d'équipe", 60),
+                        boot,
+                    ));
+                }
+            }
+        }
+        self.rebuild_agenda();
+        self.rebuild_alerts();
     }
 }
 
@@ -1275,6 +1489,9 @@ fn ensure_housekeeping(app: &Rc<App>) {
             app.backend.send(Command::DesktopNotify {
                 summary: "Minuteur terminé".into(),
                 body: "Le temps est écoulé.".into(),
+                icon: "alarm-symbolic",
+                urgency: 1,
+                timeout_ms: 8000,
             });
             app.set_flash(Flash::TimerDone, 10);
         } else if flash_expired {
@@ -1343,6 +1560,7 @@ fn header_tab(icon: Icon, name: &'static str) -> (gtk4::Button, &'static str) {
         "notifs" => "Notifications",
         "timer" => "Minuteur",
         "notes" => "Notes",
+        "agenda" => "Agenda",
         _ => "Réglages",
     }));
     (b, name)
@@ -1358,7 +1576,8 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         .and_then(|d| d.monitors().item(0))
         .and_downcast::<gdk::Monitor>()
         .and_then(|m| u32::try_from(m.geometry().width()).ok());
-    let geo = config::resolve(&settings, overrides, config::detect_panel(screen_w));
+    let detected = config::detect_panel(screen_w);
+    let geo = config::resolve(&settings, overrides, detected);
     let radius_css = gtk4::CssProvider::new();
     let geo_css = gtk4::CssProvider::new();
     let glow_css = gtk4::CssProvider::new();
@@ -1518,6 +1737,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     let (t_bell, n_bell) = header_tab(Icon::Bell, "notifs");
     let (t_timer, n_timer) = header_tab(Icon::Timer, "timer");
     let (t_notes, n_notes) = header_tab(Icon::Note, "notes");
+    let (t_agenda, n_agenda) = header_tab(Icon::Calendar, "agenda");
     let badge = gtk4::Label::new(None);
     badge.add_css_class("badge");
     badge.set_valign(gtk4::Align::Center);
@@ -1527,6 +1747,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     tabs_box.append(&badge);
     tabs_box.append(&t_timer);
     tabs_box.append(&t_notes);
+    tabs_box.append(&t_agenda);
     let battery_label = label("", &["battery-text"]);
     battery_label.set_visible(false);
     let battery_icon = IconView::new(Icon::Battery(100, false), 28, 16);
@@ -1754,8 +1975,10 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         &["dim", "small"],
     );
     mode.set_wrap(true);
+    let ag_widgets = agenda::build_widgets(&settings, detected);
     let sgroup = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     sgroup.add_css_class("card");
+    sgroup.append(&label("Général", &["card-app"]));
     sgroup.append(&arow);
     sgroup.append(&mode);
     let quit_btn = gtk4::Button::with_label("Quitter Islet");
@@ -1763,14 +1986,27 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     quit_btn.add_css_class("dangerpill");
     let srow = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     set_status.set_hexpand(true);
+    srow.append(&label("Réglages", &["heading"]));
     srow.append(&set_status);
     srow.append(&quit_btn);
-    let set_page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    set_page.append(&label("Réglages", &["heading"]));
-    set_page.append(&sgroup);
+    let sbody = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    sbody.append(&sgroup);
+    sbody.append(&ag_widgets.settings.panel_card);
+    sbody.append(&ag_widgets.settings.reminder_card);
+    sbody.set_margin_end(6);
+    let sscroll = gtk4::ScrolledWindow::new();
+    sscroll.set_child(Some(&sbody));
+    sscroll.set_vexpand(true);
+    sscroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    let set_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     set_page.append(&srow);
-    set_page.set_margin_bottom(18);
+    set_page.append(&sscroll);
+    set_page.set_margin_bottom(14);
     pages.add_named(&set_page, Some("settings"));
+    ag_widgets.root.set_margin_bottom(14);
+    pages.add_named(&ag_widgets.root, Some("agenda"));
+    ag_widgets.alert_page.set_margin_bottom(14);
+    pages.add_named(&ag_widgets.alert_page, Some("alert"));
 
     open.append(&header);
     open.append(&pages);
@@ -1803,6 +2039,34 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         ),
     };
 
+    // Agenda et journal des rappels
+    let (agenda_store, ledger, agenda_msg) = match crate::agenda::default_dir() {
+        None => (
+            None,
+            None,
+            "Agenda indisponible (dossier de données introuvable).".to_string(),
+        ),
+        Some(d) => {
+            let (st, m1) = match crate::agenda::AgendaStore::open(&d) {
+                Ok((s, crate::store::LoadOutcome::Quarantined(p))) => (
+                    Some(s),
+                    format!("Agenda illisible, sauvegardé : {}", p.display()),
+                ),
+                Ok((s, crate::store::LoadOutcome::Repaired(p))) => (
+                    Some(s),
+                    format!(
+                        "Agenda réparé (éléments invalides écartés), original : {}",
+                        p.display()
+                    ),
+                ),
+                Ok((s, _)) => (Some(s), String::new()),
+                Err(e) => (None, format!("Agenda indisponible ({}).", e.kind())),
+            };
+            let ledger = crate::reminders::Ledger::open(&d).ok().map(|(l, _)| l);
+            (st, ledger, m1)
+        }
+    };
+
     let (tx, rx) = async_channel::bounded::<Event>(256);
     let handle = backend::spawn(tx);
     {
@@ -1816,6 +2080,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         (n_bell, t_bell),
         (n_timer, t_timer),
         (n_notes, t_notes),
+        (n_agenda, t_agenda),
         ("settings", gear.clone()),
     ];
     let w = Widgets {
@@ -1855,6 +2120,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         notes_list,
         notes_count,
         notes_msg,
+        ag: ag_widgets,
         notif_list,
         notif_count,
         notif_status,
@@ -1889,6 +2155,11 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
             demo: false,
             demo_no_media: false,
             geo,
+            settings: settings.clone(),
+            overrides,
+            detected,
+            ag: agenda::AgendaState::new(agenda_store, ledger, agenda_msg),
+            inside: false,
             page: "media",
         }),
         w,
@@ -1900,6 +2171,9 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     app.show_page("media");
     app.rebuild_notes();
     app.rebuild_notifs();
+    app.rebuild_agenda();
+    app.rebuild_alerts();
+    app.connect_agenda();
     app.refresh();
     {
         // La région d'entrée n'existe qu'une fois la surface créée.
@@ -1937,9 +2211,15 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     {
         let motion = gtk4::EventControllerMotion::new();
         let a = Rc::clone(&app);
-        motion.connect_enter(move |_, _, _| a.schedule_hover(true));
+        motion.connect_enter(move |_, _, _| {
+            a.st.borrow_mut().inside = true;
+            a.schedule_hover(true);
+        });
         let a = Rc::clone(&app);
-        motion.connect_leave(move |_| a.schedule_hover(false));
+        motion.connect_leave(move |_| {
+            a.st.borrow_mut().inside = false;
+            a.schedule_hover(false);
+        });
         island.add_controller(motion);
         let click = gtk4::GestureClick::new();
         let a = Rc::clone(&app);
@@ -2102,6 +2382,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         }
     }
     window.present();
+    agenda::start_scheduler(&app);
 }
 
 #[cfg(test)]

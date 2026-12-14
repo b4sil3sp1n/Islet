@@ -18,7 +18,6 @@ pub enum Icon {
     Calendar,
     ChevLeft,
     ChevRight,
-    Check,
     Pencil,
     Gear,
     Prev,
@@ -210,13 +209,6 @@ pub fn draw(cr: &Context, icon: Icon, w: i32, h: i32, c: &gdk::RGBA) {
             cr.move_to(a, 0.26);
             cr.line_to(b, 0.50);
             cr.line_to(a, 0.74);
-            let _ = cr.stroke();
-        }
-        Icon::Check => {
-            cr.set_line_width(0.11);
-            cr.move_to(0.24, 0.52);
-            cr.line_to(0.43, 0.70);
-            cr.line_to(0.78, 0.30);
             let _ = cr.stroke();
         }
         Icon::Pencil => {

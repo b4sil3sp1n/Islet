@@ -113,7 +113,7 @@ progressbar.track progress { margin: 0; min-width: 0; background: #ff5c8a; borde
 /* Pas de marges négatives : GTK en déduit une taille minimale négative
    (« GtkGizmo (slider) reported min width -2 »). Le bouton reste invisible. */
 .island scale slider {
-  min-width: 12px; min-height: 12px; margin: 0; padding: 0;
+  min-width: 0; min-height: 0; margin: 0; padding: 0;
   background: transparent; border: none; box-shadow: none; outline: none;
 }
 .island scale { min-height: 14px; }
@@ -177,6 +177,82 @@ flowboxchild { padding: 0; background: none; outline: none; }
 }
 .island button.sw:hover { background-color: alpha(currentColor, 0.30); }
 .island button.sw:checked { background-color: #30d158; }
-.island scrollbar { opacity: 0; min-width: 0; }
+/* Barres de défilement invisibles ; le curseur sans marge (une marge par
+   défaut sous une largeur nulle donne « slider reported min width -2 »). */
+.island scrollbar { opacity: 0; min-width: 0; min-height: 0; padding: 0; }
+.island scrollbar slider { min-width: 0; min-height: 0; margin: 0; padding: 0; }
+.island scrollbar trough { min-width: 0; min-height: 0; margin: 0; }
 .ring { color: #ff9f2e; }
 .island separator { background: alpha(currentColor, 0.1); min-height: 1px; }
+
+/* ---- agenda : niveaux (vert = info, jaune = important, rouge = critique) ---- */
+.closed.tone-lvl-green { color: #34d27b; }
+.closed.tone-lvl-yellow { color: #ffd60a; }
+.closed.tone-lvl-red { color: #ff453a; }
+.island.light .closed.tone-lvl-green { color: #1f9d45; }
+.island.light .closed.tone-lvl-yellow { color: #a87900; }
+.island.light .closed.tone-lvl-red { color: #d92d20; }
+
+.lvl-bar { border-radius: 99px; min-width: 5px; background: alpha(currentColor, 0.3); }
+.lvl-bar.green { background: #30d158; }
+.lvl-bar.yellow { background: #ffd60a; }
+.lvl-bar.red { background: #ff453a; }
+.island.light .lvl-bar.green { background: #1f9d45; }
+.island.light .lvl-bar.yellow { background: #d9a400; }
+.island.light .lvl-bar.red { background: #d92d20; }
+
+.ev-card { padding: 8px 8px 8px 10px; border-radius: 14px; }
+.ev-card.green { background: alpha(#30d158, 0.09); }
+.ev-card.yellow { background: alpha(#ffd60a, 0.09); }
+.ev-card.red { background: alpha(#ff453a, 0.12); }
+.ev-card.past { opacity: 0.5; }
+.alert-card { padding: 12px 14px 12px 12px; border-radius: 18px; }
+.alert-card.red { background: alpha(#ff453a, 0.16); }
+.alert-title { font-weight: 800; font-size: 17px; }
+.alert-sub { font-size: 13px; font-weight: 600; }
+.alert-sub.green { color: #34d27b; }
+.alert-sub.yellow { color: #ffd60a; }
+.alert-sub.red { color: #ff6a60; }
+.island.light .alert-sub.green { color: #1f9d45; }
+.island.light .alert-sub.yellow { color: #a87900; }
+.island.light .alert-sub.red { color: #d92d20; }
+
+/* calendrier du mois */
+.cal-title { font-size: 15px; }
+.day-title { font-size: 15px; }
+.cal-wd { font-size: 10.5px; font-weight: 700; color: alpha(currentColor, 0.45); }
+.island button.cal-day {
+  min-width: 31px; min-height: 31px; border-radius: 10px; padding: 3px 0 2px 0;
+}
+.island button.cal-day:hover { background-color: alpha(currentColor, 0.10); }
+.island button.cal-day.sel { background-color: alpha(currentColor, 0.20); }
+.cal-num { font-size: 12.5px; font-weight: 600; font-feature-settings: "tnum"; }
+.island button.cal-day.today .cal-num { color: #0a84ff; font-weight: 800; }
+
+/* formulaire */
+.field-cap { font-size: 11px; font-weight: 600; color: alpha(currentColor, 0.5); }
+.island entry.form-entry, .island entry.green, .island entry.yellow, .island entry.red {
+  min-height: 30px; padding: 0 12px; border-radius: 10px;
+}
+.island entry.error { box-shadow: 0 0 0 1.5px #ff453a; }
+.island button.lvl-btn {
+  min-height: 28px; padding: 0 12px; border-radius: 99px; font-weight: 700; font-size: 12px;
+  background-color: alpha(currentColor, 0.09); color: alpha(currentColor, 0.8);
+}
+.island button.lvl-btn:hover { background-color: alpha(currentColor, 0.16); }
+.island button.lvl-btn.green:checked { background-color: #30d158; color: #00210a; }
+.island button.lvl-btn.yellow:checked { background-color: #ffd60a; color: #2b2300; }
+.island button.lvl-btn.red:checked { background-color: #ff453a; color: #fff; }
+.island button.pill.primary { background-color: #0a84ff; color: #fff; }
+.island button.pill.primary:hover { background-color: #3b9bff; }
+.island button.pill.tiny { min-height: 22px; padding: 0 10px; font-size: 11px; }
+.form-msg { color: #ff6a60; }
+.island.light .form-msg { color: #d92d20; }
+
+/* pas à pas (réglages) */
+.island button.stepper-btn {
+  min-width: 28px; min-height: 28px; border-radius: 99px; font-weight: 700; font-size: 15px;
+  background-color: alpha(currentColor, 0.12);
+}
+.island button.stepper-btn:hover { background-color: alpha(currentColor, 0.22); }
+.stepper-val { font-weight: 600; font-size: 13px; font-feature-settings: "tnum"; }

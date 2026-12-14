@@ -59,6 +59,12 @@ pub enum Command {
     DesktopNotify {
         summary: String,
         body: String,
+        /// Icône du thème (nom fixe choisi par Islet, jamais une donnée externe).
+        icon: &'static str,
+        /// Urgence freedesktop : 0 basse, 1 normale, 2 critique.
+        urgency: u8,
+        /// Durée d'affichage en ms (0 = jusqu'à fermeture, -1 = défaut du serveur).
+        timeout_ms: i32,
     },
 }
 
@@ -318,8 +324,16 @@ fn player_call(conn: &Connection, bus_name: &str, method: &str) {
     let _ = conn.call_method(Some(bus_name), MPRIS_PATH, Some(PLAYER_IFACE), method, &());
 }
 
-fn desktop_notify(conn: &Connection, summary: &str, body: &str) {
-    let hints: HashMap<&str, Value<'_>> = HashMap::new();
+fn desktop_notify(
+    conn: &Connection,
+    summary: &str,
+    body: &str,
+    icon: &str,
+    urgency: u8,
+    timeout_ms: i32,
+) {
+    let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+    hints.insert("urgency", Value::U8(urgency));
     let actions: Vec<&str> = Vec::new();
     let _ = conn.call_method(
         Some("org.freedesktop.Notifications"),
@@ -327,14 +341,7 @@ fn desktop_notify(conn: &Connection, summary: &str, body: &str) {
         Some("org.freedesktop.Notifications"),
         "Notify",
         &(
-            "Islet",
-            0u32,
-            "alarm-symbolic",
-            summary,
-            body,
-            actions,
-            hints,
-            8000i32,
+            "Islet", 0u32, icon, summary, body, actions, hints, timeout_ms,
         ),
     );
 }
@@ -481,9 +488,15 @@ fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>, watcher: Option<VolumeW
                         player_call(c, &current_player, m);
                     }
                 }
-                Command::DesktopNotify { summary, body } => {
+                Command::DesktopNotify {
+                    summary,
+                    body,
+                    icon,
+                    urgency,
+                    timeout_ms,
+                } => {
                     if let Some(c) = &conn {
-                        desktop_notify(c, &summary, &body);
+                        desktop_notify(c, &summary, &body, icon, urgency.min(2), timeout_ms);
                     }
                 }
             },
