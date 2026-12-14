@@ -775,7 +775,7 @@ impl App {
     fn set_glow(&self, rgb: Option<(u8, u8, u8)>) {
         let css = match rgb {
             Some((r, g, b)) => {
-                format!(".art-big {{ box-shadow: 0 8px 28px rgba({r},{g},{b},0.5); }}")
+                format!(".art-big {{ box-shadow: 0 6px 30px rgba({r},{g},{b},0.62); }}")
             }
             None => String::new(),
         };
@@ -1346,11 +1346,10 @@ pub fn build(application: &gtk4::Application) {
 
     // --- vue ouverte
     let open = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    open.set_size_request(OPEN_W as i32 - 48, OPEN_H as i32 - 30);
+    open.set_size_request(OPEN_W as i32 - 48, OPEN_H as i32 - 12);
     open.set_halign(gtk4::Align::Center);
     open.set_valign(gtk4::Align::Start);
     open.set_margin_top(12);
-    open.set_margin_bottom(18);
     open.set_margin_start(24);
     open.set_margin_end(24);
     open.set_visible(false);
@@ -1393,7 +1392,7 @@ pub fn build(application: &gtk4::Application) {
 
     // Page lecture
     let big_art = gtk4::Picture::new();
-    big_art.set_size_request(88, 88);
+    big_art.set_size_request(96, 96);
     big_art.set_content_fit(gtk4::ContentFit::Cover);
     big_art.set_can_shrink(true);
     let art_ph = IconView::new(Icon::Music, 36, 36);
@@ -1464,6 +1463,7 @@ pub fn build(application: &gtk4::Application) {
     media_page.append(&top_row);
     media_page.append(&prog_row);
     media_page.append(&ctl_row);
+    media_page.set_margin_bottom(18);
     pages.add_named(&media_page, Some("media"));
 
     // Page minuteur
@@ -1508,6 +1508,7 @@ pub fn build(application: &gtk4::Application) {
     timer_page.set_margin_start(6);
     timer_page.append(&ring_overlay);
     timer_page.append(&tright);
+    timer_page.set_margin_bottom(18);
     pages.add_named(&timer_page, Some("timer"));
 
     // Page notes
@@ -1617,6 +1618,7 @@ pub fn build(application: &gtk4::Application) {
     set_page.append(&label("Réglages", &["heading"]));
     set_page.append(&sgroup);
     set_page.append(&srow);
+    set_page.set_margin_bottom(18);
     pages.add_named(&set_page, Some("settings"));
 
     open.append(&header);
@@ -1944,4 +1946,37 @@ pub fn build(application: &gtk4::Application) {
         }
     }
     window.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_starts_at_zero_ends_at_one_with_small_overshoot() {
+        assert!(spring_open(0.0).abs() < 1e-9);
+        assert!((spring_open(1.0) - 1.0).abs() < 1e-9);
+        assert!((spring_open(0.999) - 1.0).abs() < 0.01);
+        let peak = (0..=100)
+            .map(|i| spring_open(f64::from(i) / 100.0))
+            .fold(0.0_f64, f64::max);
+        assert!(peak > 1.0 && peak < 1.06, "dépassement inattendu : {peak}");
+    }
+
+    #[test]
+    fn settle_is_monotonic_without_overshoot() {
+        let mut prev = 0.0;
+        for i in 0..=100 {
+            let v = settle_close(f64::from(i) / 100.0);
+            assert!(v >= prev && v <= 1.0);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn mmss_formats() {
+        assert_eq!(fmt_mmss(0), "0:00");
+        assert_eq!(fmt_mmss(96), "1:36");
+        assert_eq!(fmt_mmss(3600), "60:00");
+    }
 }

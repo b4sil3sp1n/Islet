@@ -21,6 +21,20 @@ Ce projet est un **portage Linux, réécrit en Rust + GTK4**, de l'app macOS [**
 
 > *English summary: Islet for Linux is a Rust/GTK4/gtk4-layer-shell "dynamic island" pill for Wayland (KDE/KWin, wlroots). Now playing (MPRIS), notifications server, timer, quick notes, volume and battery activities. Falls back to a plain undecorated window without layer-shell. MIT, based on the macOS app by Timothé Magnani. The interface is in French.*
 
+## Aperçu
+
+| Île ouverte | |
+|---|---|
+| ![Lecture](docs/images/open-home.png) | ![Minuteur](docs/images/open-timer.png) |
+| ![Notes](docs/images/open-notes.png) | ![Notifications](docs/images/open-notifications.png) |
+| ![Réglages](docs/images/open-settings.png) | ![Thème clair](docs/images/open-light.png) |
+
+Pilule fermée : repos, lecture, minuteur, volume, batterie, notification.
+
+![repos](docs/images/closed-idle.png) ![lecture](docs/images/closed-media.png) ![minuteur](docs/images/closed-timer.png) ![volume](docs/images/closed-volume.png) ![batterie](docs/images/closed-battery.png) ![notification](docs/images/closed-notification.png)
+
+Tout est dessiné localement : icônes tracées avec Cairo (aucune dépendance au thème d'icônes), police système (Inter / Noto Sans en repli), aucune ressource réseau.
+
 ## Fonctionnalités
 
 ### Dans la pilule (île fermée)
@@ -36,7 +50,7 @@ Ce projet est un **portage Linux, réécrit en Rust + GTK4**, de l'app macOS [**
 ### Île ouverte (survol ou clic)
 
 - **Lecture** : titre, artiste, pochette, précédent / lecture-pause / suivant, curseur de volume et muet.
-- **Minuteur** : préréglages de 1 à 25 min, **+1 min**, pause/reprise, annulation.
+- **Minuteur** : préréglages de 1 à 45 min, **+1 min**, pause/reprise, annulation.
 - **Notes** : notes rapides persistantes (200 maximum).
 - **Notifications** : liste des 40 dernières, effaçables. Gardées en mémoire uniquement.
 - **Réglages** : lancement à l'ouverture de session (autostart XDG), thème clair/sombre qui suit le système.
@@ -73,8 +87,20 @@ Lancez `islet`, ou activez « Lancer Islet à l'ouverture de session » dans les
 ## Utilisation
 
 - **Survol** du haut de l'écran ou **clic** sur la pilule : ouvre l'île ; quitter la pilule la referme.
-- **Minuteur** : choisissez 1, 2, 3, 5, 10, 15, 20 ou 25 min ; `+1 min` ajoute une minute (3 h maximum).
+- **Minuteur** : choisissez 1, 3, 5, 10, 15, 20, 25 ou 45 min ; `+1 min` ajoute une minute (3 h maximum).
 - **Notes** : `Entrée` ou « Ajouter ». Stockage : `$XDG_DATA_HOME/islet/notes.json` (par défaut `~/.local/share/islet/notes.json`).
+
+### Débogage et captures d'écran
+
+Variables d'environnement **réservées au débogage** (sans effet si elles ne sont pas définies ; données factices, rien n'est écrit dans vos vraies notes) :
+
+| Variable | Valeurs |
+|---|---|
+| `ISLET_DEBUG_OPEN` | `home`, `timer`, `notes`, `notifications`, `settings` : ouvre l'île sur cette page |
+| `ISLET_DEBUG_CLOSED` | `idle`, `media`, `timer`, `volume`, `battery`, `notification`, `done` : force un état fermé |
+| `ISLET_DEBUG_THEME` | `light` ou `dark` : force le thème |
+
+En mode démonstration le pointeur n'ouvre ni ne ferme plus l'île. Exemple : `ISLET_DEBUG_OPEN=timer ISLET_DEBUG_THEME=light ./target/release/islet`.
 
 ## Confidentialité
 
