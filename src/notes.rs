@@ -101,7 +101,10 @@ impl NoteStore {
             _ => match read_notes(&path) {
                 Ok(n) => (n, LoadOutcome::Loaded),
                 // Jamais d'écrasement : on met de côté ce qu'on ne sait pas lire.
-                Err(_) => (Vec::new(), LoadOutcome::Quarantined(store::quarantine(&path)?)),
+                Err(_) => (
+                    Vec::new(),
+                    LoadOutcome::Quarantined(store::quarantine(&path)?),
+                ),
             },
         };
         let next_id = notes

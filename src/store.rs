@@ -180,7 +180,10 @@ mod tests {
         let b = backup_copy(&p, b"2").unwrap();
         assert_ne!(a, b);
         assert_eq!(fs::read(&a).unwrap(), b"1");
-        assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&a).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

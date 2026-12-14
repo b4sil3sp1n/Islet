@@ -10,10 +10,12 @@
     )
 )]
 
+mod agenda;
 mod art;
 mod autostart;
 mod backend;
 mod battery;
+mod calendar;
 mod icons;
 mod notes;
 mod notifications;
