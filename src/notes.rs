@@ -80,6 +80,16 @@ pub fn default_dir() -> Option<PathBuf> {
     Some(base.join("islet"))
 }
 
+/// Retire contrôles, invisibles et caractères bidi (sauf `\n` et `\t`), tronque.
+fn clean_note(text: &str) -> String {
+    text.chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !crate::sanitize::is_forbidden(*c))
+        .take(MAX_NOTE_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 fn own_uid() -> io::Result<u32> {
     // /proc/self appartient à l'uid effectif du processus : évite `unsafe`/libc.
     Ok(fs::metadata("/proc/self")?.uid())
@@ -142,7 +152,15 @@ fn read_notes(path: &Path) -> io::Result<Vec<Note>> {
     {
         return Err(io::Error::other("note trop longue"));
     }
-    Ok(disk.notes)
+    // Le fichier est non fiable : on réassainit chaque note à la lecture.
+    Ok(disk
+        .notes
+        .into_iter()
+        .map(|n| Note {
+            text: clean_note(&n.text),
+            ..n
+        })
+        .collect())
 }
 
 impl NoteStore {
@@ -178,12 +196,7 @@ impl NoteStore {
     }
 
     pub fn add(&mut self, text: &str) -> Result<(), NotesError> {
-        let text: String = text
-            .chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .take(MAX_NOTE_CHARS)
-            .collect();
-        let text = text.trim().to_string();
+        let text = clean_note(text);
         if text.is_empty() {
             return Err(NotesError::Empty);
         }
@@ -220,6 +233,9 @@ impl NoteStore {
             .dir
             .join(format!("{FILE_NAME}.tmp.{}", std::process::id()));
         let result = (|| {
+            // Reste d'un plantage précédent avec le même PID : on le retire
+            // (remove_file ne suit pas les liens symboliques).
+            let _ = fs::remove_file(&tmp);
             let mut f = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -263,6 +279,34 @@ mod tests {
         // aucun fichier temporaire résiduel
         let n = fs::read_dir(&dir).unwrap().count();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn bidi_stripped_on_add_and_on_load() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("islet");
+        let (mut s, _) = NoteStore::open(&dir).unwrap();
+        s.add("a\u{202E}b\u{2066}c\u{200F}d\ne").unwrap();
+        assert_eq!(s.notes()[0].text, "abcd\ne");
+        fs::write(
+            dir.join("notes.json"),
+            "{\"version\":1,\"notes\":[{\"id\":1,\"text\":\"x\\u202ey\\u0007\",\"created\":0}]}",
+        )
+        .unwrap();
+        let (s2, o) = NoteStore::open(&dir).unwrap();
+        assert_eq!(o, LoadOutcome::Loaded);
+        assert_eq!(s2.notes()[0].text, "xy");
+    }
+
+    #[test]
+    fn stale_tmp_does_not_block_saving() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("islet");
+        let (mut s, _) = NoteStore::open(&dir).unwrap();
+        let tmp = dir.join(format!("notes.json.tmp.{}", std::process::id()));
+        std::os::unix::fs::symlink("/nonexistent/target", &tmp).unwrap();
+        s.add("ok").unwrap();
+        assert!(!tmp.exists() && fs::symlink_metadata(&tmp).is_err());
     }
 
     #[test]
