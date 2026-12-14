@@ -467,4 +467,22 @@ mod tests {
         assert_eq!(ev[2], StreamEvent::TextDelta("ok".into()));
         assert_eq!(ev[3], StreamEvent::Other);
     }
+
+    #[test]
+    fn deep_and_wide_json_is_survived() {
+        // Imbrication profonde (limite de récursion de serde_json), tableau
+        // énorme, clé "type" dupliquée : jamais de panique ni de dépassement de pile.
+        let deep = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":{}1{}}}}}",
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        assert_eq!(parse_line(&deep), StreamEvent::Other);
+        let deep_obj = format!("{}1{}", "{\"a\":".repeat(50_000), "}".repeat(50_000));
+        assert_eq!(parse_line(&deep_obj), StreamEvent::Other);
+        let wide = format!("{{\"type\":\"x\",\"a\":[{}0]}}", "0,".repeat(400_000));
+        assert_eq!(parse_line(&wide), StreamEvent::Other);
+        let dup = r#"{"type":"result","type":"system","result":"x"}"#;
+        let _ = parse_line(dup);
+    }
 }

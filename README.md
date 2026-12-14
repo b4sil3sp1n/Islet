@@ -149,7 +149,7 @@ Variables d'environnement **réservées au débogage** (sans effet si elles ne s
 | `ISLET_DEBUG_OPEN` | `home`, `timer`, `notes`, `notifications`, `agenda`, `agenda-form`, `alert`, `settings`, `claude`, `claude-list`, `claude-busy`, `claude-edits`, `claude-error`, `claude-empty` : ouvre l'île sur cette page |
 | `ISLET_DEBUG_CLOSED` | `idle`, `media`, `timer`, `volume`, `battery`, `notification`, `done`, `reminder-green`, `reminder-yellow`, `reminder-red`, `claude` : force un état fermé |
 | `ISLET_DEBUG_THEME` | `light` ou `dark` : force le thème |
-| `ISLET_CLAUDE_BIN`, `ISLET_CLAUDE_PROJECTS`, `ISLET_DEBUG_CLAUDE_SEND` | **démonstration seulement** (ignorées hors mode `ISLET_DEBUG_*`) : faux binaire `claude` (absolu), dossier de sessions factices, demande envoyée automatiquement |
+| `ISLET_CLAUDE_BIN`, `ISLET_CLAUDE_PROJECTS`, `ISLET_DEBUG_CLAUDE_SEND` | **démonstration seulement** (ignorées hors mode `ISLET_DEBUG_*`, et ignorées par la version publiée : elles n'existent qu'en développement ou avec `cargo build --release --features demo-claude`) : faux binaire `claude` (absolu), dossier de sessions factices, demande envoyée automatiquement |
 | `ISLET_DEBUG_LEFT` | décalage horizontal en pixels depuis la gauche (pour ne pas recouvrir une instance réelle) |
 
 Une instance de démonstration ne prend pas le nom D-Bus de l'instance réelle et coexiste avec elle ; l'agenda factice n'écrit que dans un dossier d'exécution et le planificateur de rappels est désactivé.

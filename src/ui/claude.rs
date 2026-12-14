@@ -1127,12 +1127,19 @@ impl App {
         ];
         {
             let mut st = self.st.borrow_mut();
-            st.cl.demo_bin = std::env::var_os("ISLET_CLAUDE_BIN")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p.is_file());
-            st.cl.demo_root = std::env::var_os("ISLET_CLAUDE_PROJECTS")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute());
+            // Ces deux variables n'existent que dans une version de
+            // développement (`debug_assertions`) ou compilée avec
+            // `--features demo-claude` : la version publiée les ignore, même
+            // avec `ISLET_DEBUG_*`, donc un environnement détourné ne peut
+            // pas la faire exécuter un autre programme.
+            if cfg!(any(debug_assertions, feature = "demo-claude")) {
+                st.cl.demo_bin = std::env::var_os("ISLET_CLAUDE_BIN")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.is_file());
+                st.cl.demo_root = std::env::var_os("ISLET_CLAUDE_PROJECTS")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute());
+            }
         }
         match which {
             "claude-list" => {

@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 pub const MAX_PROMPT_CHARS: usize = 8000;
 /// Réponse accumulée au plus (caractères) ; au-delà, le processus est tué.
 pub const MAX_ANSWER_CHARS: usize = 200_000;
+const GENERIC_ERROR: &str = "Claude a signalé une erreur.";
 /// Octets de stderr conservés pour le message d'erreur.
 const STDERR_KEEP: usize = 2048;
 
@@ -185,31 +187,41 @@ pub fn binary_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     v
 }
 
-/// Le fichier est exécutable, appartient à `uid` ou à root et n'est pas
-/// inscriptible par le groupe ou les autres (lien symbolique suivi : c'est la
-/// cible qui est examinée) ; son dossier n'est pas inscriptible par tous.
-pub fn binary_is_trustworthy(p: &Path, uid: u32) -> bool {
-    let Ok(md) = std::fs::metadata(p) else {
-        return false;
-    };
-    if !md.is_file() || md.permissions().mode() & 0o111 == 0 || md.permissions().mode() & 0o022 != 0
-    {
-        return false;
-    }
-    if md.uid() != uid && md.uid() != 0 {
-        return false;
-    }
-    p.parent()
-        .and_then(|d| std::fs::metadata(d).ok())
-        .is_some_and(|d| d.permissions().mode() & 0o002 == 0)
+/// Dossier de confiance : non inscriptible par le groupe ou les autres.
+fn dir_is_closed(d: &Path) -> bool {
+    std::fs::metadata(d).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o022 == 0)
 }
 
-/// Premier candidat de confiance.
+/// Chemin réel (liens symboliques résolus) du binaire s'il est digne de
+/// confiance : fichier exécutable, appartenant à `uid` ou à root, non
+/// inscriptible par le groupe ou les autres ; ni le dossier du lien ni celui
+/// de la cible ne sont inscriptibles par le groupe ou les autres (sinon un
+/// tiers pourrait remplacer le lien ou la cible). C'est ce chemin réel qui
+/// est exécuté : un lien échangé après la vérification ne peut plus rediriger
+/// le lancement.
+pub fn trusted_real_path(p: &Path, uid: u32) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(p).ok()?;
+    let md = std::fs::metadata(&real).ok()?;
+    if !md.is_file() || md.permissions().mode() & 0o111 == 0 || md.permissions().mode() & 0o022 != 0
+    {
+        return None;
+    }
+    if md.uid() != uid && md.uid() != 0 {
+        return None;
+    }
+    let link_dir_ok = p.parent().is_some_and(dir_is_closed);
+    let real_dir_ok = real.parent().is_some_and(dir_is_closed);
+    (link_dir_ok && real_dir_ok).then_some(real)
+}
+
+#[cfg(test)]
+fn binary_is_trustworthy(p: &Path, uid: u32) -> bool {
+    trusted_real_path(p, uid).is_some()
+}
+
+/// Premier candidat de confiance (chemin réel).
 pub fn resolve_binary(candidates: &[PathBuf], uid: u32) -> Option<PathBuf> {
-    candidates
-        .iter()
-        .find(|p| binary_is_trustworthy(p, uid))
-        .cloned()
+    candidates.iter().find_map(|p| trusted_real_path(p, uid))
 }
 
 /// Message d'erreur affichable pour une sortie anormale.
@@ -306,7 +318,7 @@ impl StreamState {
                 self.session(session_id, &mut out);
                 if is_error {
                     let t = if text.trim().is_empty() {
-                        "Claude a signalé une erreur.".to_string()
+                        GENERIC_ERROR.to_string()
                     } else {
                         text
                     };
@@ -391,7 +403,10 @@ impl Runner {
         {
             return Err(StartError::Busy);
         }
+        // Le fils est chef de son propre groupe : l'arrêt tue aussi ce qu'il
+        // a lancé (recherche, crochets de l'utilisateur…), sans orphelins.
         let spawned = Command::new(bin)
+            .process_group(0)
             .args(build_args(req))
             .env_clear()
             .envs(env)
@@ -410,7 +425,7 @@ impl Runner {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        self.guard.set(child);
+        self.guard.set_group_leader(child);
         let prompt = req.prompt.clone();
         let busy = Arc::clone(&self.busy);
         let guard = self.guard.clone();
@@ -545,13 +560,18 @@ fn run_io(
             "Réponse trop longue : interrompue (texte conservé jusque-là).".into(),
         );
     }
-    if let Some(t) = terminal {
-        return t;
-    }
     let err = errbuf
         .lock()
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
+    if let Some(t) = terminal {
+        // Erreur générique sans détail dans le flux (ex. session introuvable) :
+        // le message utile est sur stderr.
+        if matches!(&t, Event::Failed(m) if m == GENERIC_ERROR) && !err.trim().is_empty() {
+            return Event::Failed(error_text(&err, status.and_then(|s| s.code())));
+        }
+        return t;
+    }
     Event::Failed(error_text(&err, status.and_then(|s| s.code())))
 }
 
@@ -725,9 +745,27 @@ mod tests {
         assert!(binary_is_trustworthy(&link, uid));
         assert_eq!(
             resolve_binary(&[noexec.clone(), writable.clone(), good.clone()], uid),
-            Some(good)
+            std::fs::canonicalize(&good).ok()
         );
         assert_eq!(resolve_binary(&[noexec, writable], uid), None);
+        // Le lien est résolu : on exécute la cible, pas le lien.
+        assert_eq!(
+            resolve_binary(std::slice::from_ref(&link), uid),
+            std::fs::canonicalize(&good).ok()
+        );
+        // Cible dans un dossier inscriptible par le groupe : refusée, même
+        // derrière un lien situé dans un dossier sûr.
+        let gd = t.path().join("gd");
+        std::fs::create_dir(&gd).unwrap();
+        let target = gd.join("claude-real");
+        std::fs::write(&target, "x").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&gd, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let glink = t.path().join("glink");
+        std::os::unix::fs::symlink(&target, &glink).unwrap();
+        assert!(!binary_is_trustworthy(&glink, uid));
+        std::fs::set_permissions(&gd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(binary_is_trustworthy(&glink, uid));
         // Dossier inscriptible par tous : refusé.
         let wd = t.path().join("wd");
         std::fs::create_dir(&wd).unwrap();
@@ -736,6 +774,48 @@ mod tests {
         std::fs::write(&p, "x").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!binary_is_trustworthy(&p, uid));
+    }
+
+    #[test]
+    fn stop_kills_the_whole_process_group() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let t = tempfile::tempdir().unwrap();
+        let cwd = t.path().join("cwd");
+        std::fs::create_dir(&cwd).unwrap();
+        // Le faux claude lance un petit-fils puis attend.
+        let bin = script(
+            t.path(),
+            "claude",
+            "sleep 300 &\necho $! > \"$PWD/child.pid\"\nwait",
+        );
+        let runner = Runner::default();
+        let (tx, rx) = async_channel::bounded(64);
+        let env = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+        runner
+            .start(&req(Mode::ReadOnly, &cwd), &bin, env, quick(), 7, tx)
+            .unwrap();
+        let pidf = cwd.join("child.pid");
+        let t0 = Instant::now();
+        while !pidf.exists() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let pid: u32 = std::fs::read_to_string(&pidf)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let alive = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+        };
+        assert!(alive(pid), "petit-fils non lancé");
+        runner.stop();
+        let _ = collect(&rx);
+        let t0 = Instant::now();
+        while alive(pid) && t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "le petit-fils a survécu à l'arrêt");
     }
 
     #[test]
@@ -933,6 +1013,20 @@ echo '{{"type":"result","subtype":"success","result":"Bonjour **toi**","session_
             e => panic!("{e:?}"),
         }
         assert!(!runner.is_busy());
+    }
+
+    #[test]
+    fn generic_error_result_uses_stderr_detail() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let t = tempfile::tempdir().unwrap();
+        let body = "echo 'No conversation found with session ID: x' >&2\n\
+echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}'\nexit 1";
+        let bin = script(t.path(), "claude", body);
+        let ev = go(&Runner::default(), &bin, t.path(), quick()).unwrap();
+        match ev.last().unwrap() {
+            Event::Failed(m) => assert!(m.contains("No conversation found"), "{m}"),
+            e => panic!("{e:?}"),
+        }
     }
 
     #[test]

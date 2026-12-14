@@ -77,13 +77,21 @@ pub struct Handle {
 /// Processus fils partagé, tué et collecté (kill + wait) à la demande, à la
 /// fin de la lecture, ou à la destruction du dernier propriétaire.
 #[derive(Clone, Default)]
-pub struct ChildGuard(Arc<Mutex<Option<std::process::Child>>>);
+pub struct ChildGuard(Arc<Mutex<Option<std::process::Child>>>, Arc<AtomicBool>);
 
 impl ChildGuard {
     pub fn set(&self, child: std::process::Child) {
         if let Ok(mut g) = self.0.lock() {
             *g = Some(child);
         }
+    }
+
+    /// Comme [`set`](Self::set) pour un fils lancé comme chef de son propre
+    /// groupe de processus (`process_group(0)`) : [`kill`](Self::kill) tue
+    /// alors tout le groupe (les processus lancés par le fils aussi).
+    pub fn set_group_leader(&self, child: std::process::Child) {
+        self.1.store(true, Ordering::SeqCst);
+        self.set(child);
     }
 
     /// Attend la fin du fils au plus `grace` (sans retenir le verrou : `kill`
@@ -116,6 +124,14 @@ impl ChildGuard {
     pub fn kill(&self) {
         let child = self.0.lock().ok().and_then(|mut g| g.take());
         if let Some(mut c) = child {
+            if self.1.load(Ordering::SeqCst) {
+                // Le fils n'est pas encore collecté : son pid (donc l'id du
+                // groupe) ne peut pas avoir été réutilisé.
+                let _ = rustix::process::kill_process_group(
+                    rustix::process::Pid::from_child(&c),
+                    rustix::process::Signal::KILL,
+                );
+            }
             let _ = c.kill();
             let _ = c.wait();
         }

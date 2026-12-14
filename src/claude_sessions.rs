@@ -85,12 +85,25 @@ fn open_regular(path: &Path) -> io::Result<(File, u64)> {
     if !before.file_type().is_file() {
         return Err(io::Error::other("pas un fichier régulier"));
     }
-    let f = File::open(path)?;
+    let f = open_nofollow(path)?;
     let after = f.metadata()?;
     if !after.is_file() || after.ino() != before.ino() || after.dev() != before.dev() {
         return Err(io::Error::other("fichier modifié pendant l'ouverture"));
     }
     Ok((f, after.len()))
+}
+
+/// Ouverture en lecture sans suivre de lien symbolique (`NOFOLLOW` : un lien
+/// posé entre l'examen et l'ouverture est refusé) et sans bloquer (`NONBLOCK` :
+/// un tube nommé posé à la place ne bloque pas ; il est rejeté ensuite, car ce
+/// n'est pas un fichier régulier).
+fn open_nofollow(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(i32::try_from(flags).unwrap_or(0))
+        .open(path)
 }
 
 fn user_text(v: &Value) -> Option<String> {
@@ -497,6 +510,25 @@ mod tests {
         assert_eq!(s[1].title, "copie");
         assert_eq!(list_sessions(t.path(), 1).len(), 1);
         assert!(list_sessions(Path::new("/nonexistent-islet"), 10).is_empty());
+    }
+
+    #[test]
+    fn open_nofollow_refuses_links_and_does_not_block_on_fifo() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("r.jsonl");
+        fs::write(&real, "x\n").unwrap();
+        let link = t.path().join("l.jsonl");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_nofollow(&real).is_ok());
+        assert!(open_nofollow(&link).is_err());
+        assert!(open_regular(&link).is_err());
+        // Tube nommé : ouverture immédiate (non bloquante) puis rejet.
+        let fifo = t.path().join("f.jsonl");
+        let st = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if st.is_ok_and(|s| s.success()) {
+            assert!(open_nofollow(&fifo).is_ok());
+            assert!(open_regular(&fifo).is_err());
+        }
     }
 
     #[test]
