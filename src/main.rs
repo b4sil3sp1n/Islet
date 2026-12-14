@@ -14,6 +14,7 @@ mod art;
 mod autostart;
 mod backend;
 mod battery;
+mod icons;
 mod notes;
 mod notifications;
 mod sanitize;

@@ -1,16 +1,171 @@
+/* Islet : pilule noire qui fond dans le bord haut de l'écran.
+   Police système (Inter / Noto Sans en repli). */
+
 window.islet { background: transparent; }
-.island { background: #000; color: #fff; border-radius: 0 0 20px 20px; }
-.island.light { background: #f4f4f6; color: #1c1c1e; box-shadow: 0 2px 10px alpha(black, 0.25); }
-.island.open { border-radius: 0 0 30px 30px; }
-.island button { color: inherit; }
-.island scale trough { background: alpha(currentColor, 0.25); min-height: 4px; }
-.island scale highlight { background: currentColor; }
-.island scale slider { min-width: 10px; min-height: 10px; margin: -4px; }
-.art { border-radius: 6px; }
-.art-big { border-radius: 12px; background: alpha(currentColor, 0.12); }
-.title { font-weight: 700; }
-.dim { opacity: 0.6; }
+
+.island {
+  background: #000;
+  color: #f5f5f7;
+  border-radius: 0 0 20px 20px;
+  box-shadow: 0 14px 34px alpha(black, 0.42), 0 3px 10px alpha(black, 0.30);
+  font-family: "Inter", "Noto Sans", "Cantarell", "DejaVu Sans", sans-serif;
+  font-size: 13px;
+}
+.island.light {
+  background: #f7f7f9;
+  color: #1c1c1e;
+  box-shadow: 0 14px 34px alpha(black, 0.22), 0 3px 10px alpha(black, 0.16);
+}
+
+/* ---- boutons : on neutralise le thème GTK ---- */
+.island button {
+  color: inherit;
+  background: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+  outline: none;
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.island button:focus-visible { box-shadow: 0 0 0 2px alpha(currentColor, 0.45); }
+
+.title { font-weight: 700; font-size: 17px; }
+.heading { font-weight: 700; font-size: 17px; }
+.dim { color: alpha(currentColor, 0.58); }
+.small { font-size: 11.5px; }
+.subtle { color: alpha(currentColor, 0.45); }
 .danger { color: #ff453a; }
-.island stackswitcher button { padding: 2px 10px; min-height: 22px; }
+.mono { font-feature-settings: "tnum"; }
+
+/* ---- vue fermée ---- */
+.closed { color: #f5f5f7; }
+.closed .center { font-weight: 600; font-size: 13px; font-feature-settings: "tnum"; }
+.island.light .closed { color: #1c1c1e; }
+.closed.tone-timer { color: #ff9f2e; }
+.closed.tone-notif { color: #4da3ff; }
+.closed.tone-battery { color: #34d27b; }
+.closed.tone-alert { color: #ff453a; }
+.closed.tone-volume { color: #f5f5f7; }
+.island.light .closed.tone-volume { color: #1c1c1e; }
+.idle-dot { background: alpha(#fff, 0.20); border-radius: 99px; min-width: 4px; min-height: 4px; }
+.island.light .idle-dot { background: alpha(#000, 0.22); }
+.art { border-radius: 7px; background: alpha(currentColor, 0.15); }
+.eq { color: #ff5c8a; }
+.island.light .eq { color: #4b44b8; }
+
+/* ---- bandeau d'onglets ---- */
+.tabs { background: alpha(currentColor, 0.10); border-radius: 99px; padding: 4px; }
+.island button.tab {
+  min-width: 32px; min-height: 32px; border-radius: 99px;
+  color: alpha(currentColor, 0.62);
+}
+.island button.tab:hover { background-color: alpha(currentColor, 0.12); color: currentColor; }
+.island button.tab.active { background-color: #fff; color: #000; }
+.island.light button.tab.active { background-color: #1c1c1e; color: #fff; }
+.badge {
+  background: #0a84ff; color: #fff; font-weight: 700; font-size: 11px;
+  border-radius: 99px; min-width: 20px; min-height: 20px; padding: 0 5px;
+}
+.count {
+  background: alpha(currentColor, 0.12); color: alpha(currentColor, 0.7);
+  font-weight: 700; font-size: 12px; border-radius: 99px; min-width: 22px; min-height: 22px;
+}
+.battery-text { font-weight: 600; font-size: 13px; color: alpha(currentColor, 0.75); font-feature-settings: "tnum"; }
+.island button.gear { min-width: 34px; min-height: 34px; border-radius: 99px; color: alpha(currentColor, 0.85); }
+.island button.gear:hover { background-color: alpha(currentColor, 0.12); }
+.island button.gear.active { background-color: #fff; color: #000; }
+.island.light button.gear.active { background-color: #1c1c1e; color: #fff; }
+
+/* ---- lecture ---- */
+.art-big {
+  border-radius: 18px;
+  background-image: linear-gradient(135deg, #ff6aa2, #8b5cf6);
+  box-shadow: 0 8px 26px alpha(#ff5c8a, 0.35);
+}
+.art-big picture { border-radius: 18px; }
+.art-ph { color: alpha(#fff, 0.9); }
+.track-title { font-weight: 700; font-size: 18px; }
+.track-artist { font-size: 14px; color: alpha(currentColor, 0.62); }
+.time { font-size: 12px; font-weight: 500; color: alpha(currentColor, 0.5); font-feature-settings: "tnum"; }
+progressbar.track trough { min-width: 0; background: alpha(currentColor, 0.16); border-radius: 99px; min-height: 5px; border: none; }
+progressbar.track progress { margin: 0; min-width: 0; background: #ff5c8a; border-radius: 99px; min-height: 5px; border: none; }
+.island.light progressbar.track progress { background: #4b44b8; }
+.island button.ctl { min-width: 44px; min-height: 40px; border-radius: 99px; }
+.island button.ctl:hover { background-color: alpha(currentColor, 0.10); }
+.island button.ctl:active { background-color: alpha(currentColor, 0.18); }
+.island button.mute { min-width: 30px; min-height: 30px; border-radius: 99px; color: alpha(currentColor, 0.75); }
+.island button.mute:hover { background-color: alpha(currentColor, 0.10); }
+.island scale { padding: 0; min-height: 0; }
+.island scale trough { background: alpha(currentColor, 0.16); border-radius: 99px; min-height: 5px; border: none; outline: none; }
+.island scale highlight { margin: 0; min-width: 0; background: currentColor; border-radius: 99px; min-height: 5px; border: none; }
+.island scale slider {
+  min-width: 14px; min-height: 14px; margin: -5px;
+  background: transparent; border: none; box-shadow: none; outline: none;
+}
+.island scale:disabled { opacity: 0.4; }
+
+/* ---- minuteur ---- */
+.ring-digits { font-size: 34px; font-weight: 600; font-feature-settings: "tnum"; }
+.ring-sub { font-size: 12.5px; font-weight: 600; color: alpha(currentColor, 0.5); }
+.island button.round {
+  min-width: 46px; min-height: 46px; border-radius: 99px;
+  background-color: alpha(currentColor, 0.12);
+}
+.island button.round:hover { background-color: alpha(currentColor, 0.20); }
+.island button.round:disabled { opacity: 0.35; }
+.island button.pill {
+  min-height: 30px; padding: 0 16px; border-radius: 99px; font-weight: 600; font-size: 13px;
+  background-color: alpha(currentColor, 0.10);
+}
+.island button.pill:hover { background-color: alpha(currentColor, 0.18); }
+.island button.pill:active { background-color: alpha(currentColor, 0.26); }
+.island button.preset {
+  min-height: 34px; border-radius: 99px; font-weight: 600; font-size: 13.5px;
+  background-color: alpha(currentColor, 0.09); font-feature-settings: "tnum";
+}
+.island button.preset:hover { background-color: alpha(currentColor, 0.17); }
+.island button.preset:active { background-color: #ff9f2e; color: #000; }
+flowbox { padding: 0; }
+flowboxchild { padding: 0; background: none; outline: none; }
+
+/* ---- cartes (notes, notifications, réglages) ---- */
+.card {
+  background: alpha(currentColor, 0.075);
+  border-radius: 16px;
+  padding: 10px 14px;
+}
+.card .card-title { font-weight: 700; font-size: 14.5px; }
+.card .card-body { font-size: 13px; color: alpha(currentColor, 0.66); }
+.card .card-app { font-size: 11.5px; font-weight: 600; color: alpha(currentColor, 0.5); }
+.island button.mini {
+  min-width: 26px; min-height: 26px; border-radius: 99px; color: alpha(currentColor, 0.62);
+}
+.island button.mini:hover { background-color: alpha(currentColor, 0.14); color: currentColor; }
+.island button.accent {
+  min-width: 34px; min-height: 34px; border-radius: 99px; background-color: #0a84ff; color: #fff;
+}
+.island button.accent:hover { background-color: #3b9bff; }
+.island button.dangerpill { color: #ff453a; background-color: alpha(#ff453a, 0.14); }
+.island button.dangerpill:hover { background-color: alpha(#ff453a, 0.24); }
+.island entry {
+  background: alpha(currentColor, 0.09); color: inherit; border-radius: 99px; border: none;
+  box-shadow: none; outline: none; padding: 0 16px; min-height: 34px; caret-color: currentColor;
+}
+.island entry:focus-within { background: alpha(currentColor, 0.14); }
+.island entry placeholder, .island entry text placeholder { color: alpha(currentColor, 0.45); }
+.island scrolledwindow, .island scrolledwindow viewport { background: none; }
+.island scrolledwindow undershoot { background: none; }
 .island list, .island row { background: transparent; color: inherit; }
-.preset { padding: 2px 8px; min-height: 24px; }
+.island row { padding: 0; margin: 0; outline: none; }
+.island button.sw {
+  background-color: alpha(currentColor, 0.22); border-radius: 99px; min-width: 52px; min-height: 30px;
+}
+.island button.sw:hover { background-color: alpha(currentColor, 0.30); }
+.island button.sw:checked { background-color: #30d158; }
+.island scrollbar { opacity: 0; min-width: 0; }
+.ring { color: #ff9f2e; }
+.island separator { background: alpha(currentColor, 0.1); min-height: 1px; }

@@ -30,6 +30,10 @@ pub struct MediaInfo {
     pub artist: String,
     pub art_url: Option<String>,
     pub playing: bool,
+    /// Position de lecture (secondes), si le lecteur l'expose.
+    pub position_secs: Option<u32>,
+    /// Durée du morceau (secondes), si connue.
+    pub length_secs: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -216,13 +220,29 @@ fn read_player(conn: &Connection, bus_name: &str) -> Option<MediaInfo> {
         .get("mpris:artUrl")
         .and_then(str_of)
         .filter(|u| parse_art_url(u).is_some());
+    let length_secs = md.get("mpris:length").and_then(micros_to_secs);
+    let position_secs = props.get("Position").and_then(micros_to_secs);
     Some(MediaInfo {
         bus_name: bus_name.to_string(),
         title,
         artist,
         art_url,
         playing,
+        position_secs,
+        length_secs,
     })
+}
+
+/// Microsecondes MPRIS (`i64` ou `u64` selon le lecteur) vers secondes,
+/// bornées à 24 h ; les valeurs négatives ou absurdes sont ignorées.
+fn micros_to_secs(v: &OwnedValue) -> Option<u32> {
+    let us = i64::try_from(&**v)
+        .ok()
+        .or_else(|| u64::try_from(&**v).ok().and_then(|u| i64::try_from(u).ok()))?;
+    if !(0..=86_400_000_000).contains(&us) {
+        return None;
+    }
+    u32::try_from(us / 1_000_000).ok()
 }
 
 /// Budget total d'un cycle de sondage MPRIS : au-delà, on n'interroge plus
@@ -670,6 +690,8 @@ mod tests {
             artist: String::new(),
             art_url: None,
             playing,
+            position_secs: None,
+            length_secs: None,
         }
     }
 

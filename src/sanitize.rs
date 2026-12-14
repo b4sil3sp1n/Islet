@@ -62,6 +62,7 @@ pub fn clean_text(input: &str, max: usize) -> String {
 }
 
 /// Échappe un texte pour un usage dans du balisage Pango.
+#[allow(dead_code)] // Plus utilisé par l'UI (texte brut) ; gardé pour tout futur balisage Pango.
 pub fn escape_markup(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {

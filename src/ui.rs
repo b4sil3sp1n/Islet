@@ -3,27 +3,35 @@
 use crate::autostart;
 use crate::backend::{self, Command, Event, Handle, MediaInfo};
 use crate::battery::{Battery, ChargeState};
+use crate::icons::{self, Icon, IconView};
 use crate::notes::{self, NoteStore};
-use crate::notifications::NotifStore;
-use crate::sanitize::{escape_markup, parse_art_url};
+use crate::notifications::{self, NotifStore};
+use crate::sanitize::parse_art_url;
 use crate::timer::{Status, Timer};
 use crate::volume::VolumeState;
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const CLOSED_H: f64 = 34.0;
-const IDLE_W: f64 = 130.0;
-const IDLE_H: f64 = 26.0;
-const ACTIVE_W: f64 = 250.0;
-const OPEN_W: f64 = 500.0;
-const OPEN_H: f64 = 230.0;
-const ANIM: Duration = Duration::from_millis(260);
+const IDLE_W: f64 = 116.0;
+const IDLE_H: f64 = 28.0;
+const ACTIVE_W: f64 = 252.0;
+const ACTIVE_H: f64 = 38.0;
+const OPEN_W: f64 = 620.0;
+const OPEN_H: f64 = 248.0;
+/// Marges transparentes autour de l'île : place pour l'ombre portée. La
+/// région d'entrée de la fenêtre est réduite à l'île (les clics passent).
+const SHADOW_SIDE: i32 = 30;
+const SHADOW_BOTTOM: i32 = 40;
+const ANIM_OPEN: Duration = Duration::from_millis(560);
+const ANIM_CLOSE: Duration = Duration::from_millis(360);
 const HOVER_OPEN_MS: u64 = 140;
 const HOVER_CLOSE_MS: u64 = 450;
+const FLASH_DEBUG_SECS: u64 = 3600;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Flash {
@@ -33,16 +41,28 @@ enum Flash {
     TimerDone,
 }
 
+/// Contenu de la zone droite de la pilule fermée.
+#[derive(Clone, Copy, PartialEq)]
+enum RightMode {
+    None,
+    Eq,
+    Ring,
+    Bar,
+}
+
 struct Anim {
     from: (f64, f64),
     to: (f64, f64),
     from_open: f64,
     to_open: f64,
     start: Instant,
+    dur: Duration,
 }
 
 struct State {
     media: Option<MediaInfo>,
+    /// Position connue au dernier sondage (secondes) et instant correspondant.
+    media_pos: Option<(f64, Instant)>,
     volume: Option<VolumeState>,
     battery: Option<Battery>,
     notifs: NotifStore,
@@ -62,6 +82,10 @@ struct State {
     housekeeping: bool,
     vol_pending: Option<u8>,
     vol_scheduled: bool,
+    /// Mode de démonstration (variables `ISLET_DEBUG_*`) : données factices.
+    demo: bool,
+    /// Démonstration d'un état sans lecture (`ISLET_DEBUG_CLOSED=idle`).
+    demo_no_media: bool,
 }
 
 struct Widgets {
@@ -70,34 +94,49 @@ struct Widgets {
     closed: gtk4::Box,
     open: gtk4::Box,
     left_stack: gtk4::Stack,
-    left_icon: gtk4::Image,
+    left_icon: IconView,
     left_art: gtk4::Picture,
+    idle_dot: gtk4::Box,
     center: gtk4::Label,
     right: gtk4::DrawingArea,
     big_art: gtk4::Picture,
+    art_ph: IconView,
+    eq_open: gtk4::DrawingArea,
     title: gtk4::Label,
     artist: gtk4::Label,
-    play_btn: gtk4::Button,
+    play_icon: IconView,
     vol_scale: gtk4::Scale,
-    vol_label: gtk4::Label,
-    mute_btn: gtk4::Button,
+    mute_icon: IconView,
+    time_l: gtk4::Label,
+    time_r: gtk4::Label,
+    progress: gtk4::ProgressBar,
     battery_label: gtk4::Label,
+    battery_icon: IconView,
+    badge: gtk4::Label,
+    tabs: Vec<(&'static str, gtk4::Button)>,
+    pages: gtk4::Stack,
     timer_ring: gtk4::DrawingArea,
     timer_label: gtk4::Label,
+    timer_sub: gtk4::Label,
     pause_btn: gtk4::Button,
+    pause_icon: IconView,
     notes_entry: gtk4::Entry,
-    notes_list: gtk4::ListBox,
+    notes_list: gtk4::Box,
+    notes_count: gtk4::Label,
     notes_msg: gtk4::Label,
-    notif_list: gtk4::ListBox,
+    notif_list: gtk4::Box,
+    notif_count: gtk4::Label,
     notif_status: gtk4::Label,
     set_status: gtk4::Label,
+    radius_css: gtk4::CssProvider,
+    glow_css: gtk4::CssProvider,
 }
 
 struct Visual {
     eq_on: Cell<bool>,
     ring_frac: Cell<f64>,
     ring_alert: Cell<bool>,
-    ring_visible: Cell<bool>,
+    mode: Cell<RightMode>,
     start: Instant,
 }
 
@@ -106,37 +145,66 @@ struct App {
     w: Widgets,
     vis: Rc<Visual>,
     backend: Handle,
-    layer: bool,
+}
+
+/// Ressort amorti (sous-amorti : léger dépassement) pour l'ouverture.
+fn spring_open(p: f64) -> f64 {
+    if p >= 1.0 {
+        return 1.0;
+    }
+    let (zeta, w0) = (0.74_f64, 11.0_f64);
+    let wd = w0 * (1.0 - zeta * zeta).sqrt();
+    let k = zeta / (1.0 - zeta * zeta).sqrt();
+    1.0 - (-zeta * w0 * p).exp() * ((wd * p).cos() + k * (wd * p).sin())
+}
+
+/// Amortissement critique (sans dépassement) pour la fermeture.
+fn settle_close(p: f64) -> f64 {
+    if p >= 1.0 {
+        return 1.0;
+    }
+    let w = 10.0;
+    1.0 - (1.0 + w * p) * (-w * p).exp()
 }
 
 fn ease_out_cubic(p: f64) -> f64 {
     1.0 - (1.0 - p).powi(3)
 }
 
-fn ease_out_back(p: f64) -> f64 {
-    let c1 = 1.2;
-    let c3 = c1 + 1.0;
-    1.0 + c3 * (p - 1.0).powi(3) + c1 * (p - 1.0).powi(2)
-}
-
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-fn icon_btn(icon: &str) -> gtk4::Button {
-    let b = gtk4::Button::from_icon_name(icon);
-    b.add_css_class("flat");
-    b
+fn fmt_mmss(secs: u32) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-fn dim_label(text: &str) -> gtk4::Label {
+fn label(text: &str, classes: &[&str]) -> gtk4::Label {
     let l = gtk4::Label::new(Some(text));
-    l.add_css_class("dim");
     l.set_xalign(0.0);
+    for c in classes {
+        l.add_css_class(c);
+    }
     l
 }
 
+fn dim_label(text: &str) -> gtk4::Label {
+    label(text, &["dim"])
+}
+
+fn spacer() -> gtk4::Box {
+    let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    b.set_hexpand(true);
+    b
+}
+
 fn is_dark() -> bool {
+    // Débogage / captures d'écran : force le thème (`light` ou `dark`).
+    match std::env::var("ISLET_DEBUG_THEME").as_deref() {
+        Ok("light") => return false,
+        Ok("dark") => return true,
+        _ => {}
+    }
     let Some(settings) = gtk4::Settings::default() else {
         return true;
     };
@@ -167,81 +235,149 @@ fn apply_theme(island: &gtk4::Overlay) {
     }
 }
 
-fn draw_ring(cr: &gtk4::cairo::Context, w: i32, h: i32, frac: f64, color: gdk::RGBA) {
-    let (w, h) = (f64::from(w), f64::from(h));
-    let r = (w.min(h) / 2.0 - 2.0).max(1.0);
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    cr.set_line_width(3.0);
+fn set_src(cr: &gtk4::cairo::Context, c: &gdk::RGBA, alpha: f64) {
     cr.set_source_rgba(
-        f64::from(color.red()),
-        f64::from(color.green()),
-        f64::from(color.blue()),
-        0.25,
+        f64::from(c.red()),
+        f64::from(c.green()),
+        f64::from(c.blue()),
+        f64::from(c.alpha()) * alpha,
     );
-    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
-    let _ = cr.stroke();
-    cr.set_source_rgba(
-        f64::from(color.red()),
-        f64::from(color.green()),
-        f64::from(color.blue()),
-        f64::from(color.alpha()),
-    );
-    let a0 = -std::f64::consts::FRAC_PI_2;
-    cr.arc(
-        cx,
-        cy,
-        r,
-        a0,
-        a0 + std::f64::consts::TAU * frac.clamp(0.0, 1.0),
-    );
-    let _ = cr.stroke();
 }
 
-fn draw_eq(cr: &gtk4::cairo::Context, w: i32, h: i32, playing: bool, t: f64, color: gdk::RGBA) {
+/// Anneau de progression à bouts arrondis, démarrant à midi.
+fn draw_ring(cr: &gtk4::cairo::Context, w: i32, h: i32, frac: f64, color: &gdk::RGBA) {
     let (w, h) = (f64::from(w), f64::from(h));
-    cr.set_source_rgba(
-        f64::from(color.red()),
-        f64::from(color.green()),
-        f64::from(color.blue()),
-        f64::from(color.alpha()),
-    );
+    let s = w.min(h);
+    let lw = (s * 0.075).max(2.4);
+    let r = (s / 2.0 - lw / 2.0 - 0.5).max(1.0);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_line_width(lw);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    set_src(cr, color, 0.20);
+    cr.arc(cx, cy, r, 0.0, TAU);
+    let _ = cr.stroke();
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.002 {
+        set_src(cr, color, 1.0);
+        cr.arc(cx, cy, r, -FRAC_PI_2, -FRAC_PI_2 + TAU * f);
+        let _ = cr.stroke();
+    }
+}
+
+/// Égaliseur : barres arrondies animées (statiques et basses en pause).
+fn draw_eq(cr: &gtk4::cairo::Context, w: i32, h: i32, playing: bool, t: f64, color: &gdk::RGBA) {
+    let (w, h) = (f64::from(w), f64::from(h));
+    set_src(cr, color, 1.0);
     let bars = 4;
-    let gap = 2.0;
-    let bw = ((w - gap * f64::from(bars - 1)) / f64::from(bars)).max(1.0);
+    let bw = 3.0;
+    let gap = ((w - bw * f64::from(bars)) / f64::from(bars - 1)).max(1.0);
+    let total = bw * f64::from(bars) + gap * f64::from(bars - 1);
+    let x0 = (w - total) / 2.0 + bw / 2.0;
+    cr.set_line_width(bw);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
     for i in 0..bars {
         let phase = f64::from(i) * 1.7;
         let level = if playing {
-            0.25 + 0.75 * ((t * (5.0 + f64::from(i)) + phase).sin() * 0.5 + 0.5)
+            0.28 + 0.72 * ((t * (4.6 + f64::from(i) * 1.1) + phase).sin() * 0.5 + 0.5)
         } else {
-            0.2
+            0.22
         };
-        let bh = (h * level).max(2.0);
-        let x = f64::from(i) * (bw + gap);
-        cr.rectangle(x, h - bh, bw, bh);
-        let _ = cr.fill();
+        let bh = ((h - bw) * level).max(0.0);
+        let x = x0 + f64::from(i) * (bw + gap);
+        cr.move_to(x, h / 2.0 - bh / 2.0);
+        cr.line_to(x, h / 2.0 + bh / 2.0);
+        let _ = cr.stroke();
     }
 }
 
-fn volume_icon(v: VolumeState) -> &'static str {
+/// Barre horizontale arrondie (HUD de volume).
+fn draw_bar(cr: &gtk4::cairo::Context, w: i32, h: i32, frac: f64, color: &gdk::RGBA) {
+    let (w, h) = (f64::from(w), f64::from(h));
+    let th = 6.0_f64.min(h);
+    let y = (h - th) / 2.0;
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_width(th);
+    set_src(cr, color, 0.22);
+    cr.move_to(th / 2.0, y + th / 2.0);
+    cr.line_to(w - th / 2.0, y + th / 2.0);
+    let _ = cr.stroke();
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.0 {
+        set_src(cr, color, 1.0);
+        cr.move_to(th / 2.0, y + th / 2.0);
+        cr.line_to(th / 2.0 + (w - th) * f, y + th / 2.0);
+        let _ = cr.stroke();
+    }
+}
+
+fn volume_icon(v: VolumeState) -> Icon {
     if v.muted || v.percent == 0 {
-        "audio-volume-muted-symbolic"
+        Icon::Volume(0)
     } else if v.percent < 34 {
-        "audio-volume-low-symbolic"
+        Icon::Volume(1)
     } else if v.percent < 67 {
-        "audio-volume-medium-symbolic"
+        Icon::Volume(2)
     } else {
-        "audio-volume-high-symbolic"
+        Icon::Volume(3)
     }
 }
 
-fn battery_icon(b: Battery) -> &'static str {
-    match b.state {
-        ChargeState::Charging => "battery-full-charging-symbolic",
-        ChargeState::Full => "battery-full-charged-symbolic",
-        _ if b.percent <= 15 => "battery-caution-symbolic",
-        _ if b.percent <= 40 => "battery-low-symbolic",
-        _ => "battery-good-symbolic",
+/// Couleur moyenne d'une pochette (échantillonnée) pour la lueur derrière elle.
+fn average_color(tex: &gdk::Texture) -> Option<(u8, u8, u8)> {
+    let (w, h) = (
+        usize::try_from(tex.width()).ok()?,
+        usize::try_from(tex.height()).ok()?,
+    );
+    if w == 0 || h == 0 || w.checked_mul(h)? > 2_000_000 {
+        return None;
     }
+    let stride = w * 4;
+    let mut buf = vec![0u8; stride * h];
+    tex.download(&mut buf, stride);
+    let step = (w * h / 4096).max(1);
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for px in buf.chunks_exact(4).step_by(step) {
+        // Format mémoire par défaut de GDK : B8G8R8A8 prémultiplié.
+        if let [pb, pg, pr, pa] = *px
+            && pa > 40
+        {
+            let a = u64::from(pa);
+            r += u64::from(pr) * 255 / a;
+            g += u64::from(pg) * 255 / a;
+            b += u64::from(pb) * 255 / a;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let to_u8 = |v: u64| u8::try_from((v / n).min(255)).unwrap_or(255);
+    Some((to_u8(r), to_u8(g), to_u8(b)))
+}
+
+/// Pochette factice : dégradé rose-violet généré avec Cairo (aucun fichier).
+fn demo_art() -> Option<gdk::MemoryTexture> {
+    use gtk4::cairo::{Context, Format, ImageSurface, LinearGradient};
+    let mut surf = ImageSurface::create(Format::ARgb32, 256, 256).ok()?;
+    {
+        let cr = Context::new(&surf).ok()?;
+        let g = LinearGradient::new(0.0, 0.0, 256.0, 256.0);
+        g.add_color_stop_rgb(0.0, 1.0, 0.42, 0.64);
+        g.add_color_stop_rgb(0.55, 0.85, 0.25, 0.95);
+        g.add_color_stop_rgb(1.0, 0.45, 0.35, 1.0);
+        cr.set_source(&g).ok()?;
+        cr.paint().ok()?;
+    }
+    surf.flush();
+    let stride = usize::try_from(surf.stride()).ok()?;
+    let data = surf.data().ok()?.to_vec();
+    Some(gdk::MemoryTexture::new(
+        256,
+        256,
+        gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &glib::Bytes::from_owned(data),
+        stride,
+    ))
 }
 
 impl App {
@@ -259,6 +395,51 @@ impl App {
         ensure_housekeeping(self);
     }
 
+    fn show_page(&self, name: &str) {
+        self.w.pages.set_visible_child_name(name);
+        for (n, b) in &self.w.tabs {
+            if *n == name {
+                b.add_css_class("active");
+            } else {
+                b.remove_css_class("active");
+            }
+        }
+    }
+
+    /// Position interpolée du morceau en cours : (position, durée) en secondes.
+    fn media_progress(&self) -> Option<(f64, f64)> {
+        let st = self.st.borrow();
+        let m = st.media.as_ref()?;
+        let len = f64::from(m.length_secs?);
+        let (p0, at) = st.media_pos?;
+        let pos = if m.playing {
+            p0 + at.elapsed().as_secs_f64()
+        } else {
+            p0
+        };
+        if len <= 0.0 {
+            return None;
+        }
+        Some((pos.clamp(0.0, len), len))
+    }
+
+    fn update_progress(&self) {
+        let w = &self.w;
+        match self.media_progress() {
+            Some((pos, len)) => {
+                w.progress.set_fraction(pos / len);
+                w.time_l.set_text(&fmt_mmss(pos as u32));
+                w.time_r
+                    .set_text(&format!("-{}", fmt_mmss((len - pos).max(0.0) as u32)));
+            }
+            None => {
+                w.progress.set_fraction(0.0);
+                w.time_l.set_text("–:––");
+                w.time_r.set_text("–:––");
+            }
+        }
+    }
+
     /// Recalcule l'affichage fermé, les pages et la taille cible.
     fn refresh(self: &Rc<Self>) {
         let flash = self.live_flash();
@@ -269,71 +450,109 @@ impl App {
         let playing = st.media.as_ref().is_some_and(|m| m.playing);
         let has_media = st.media.is_some();
 
-        // Contenu fermé
-        let (icon, text, ring, alert): (Option<String>, String, Option<f64>, bool) = match &flash {
-            Some(Flash::Notification(s)) => (
-                Some("preferences-system-notifications-symbolic".into()),
-                s.clone(),
-                None,
-                false,
-            ),
-            Some(Flash::TimerDone) => (
-                Some("alarm-symbolic".into()),
-                "Terminé".into(),
-                Some(0.0),
-                true,
-            ),
-            Some(Flash::Volume) => match st.volume {
-                Some(v) => (
-                    Some(volume_icon(v).into()),
-                    if v.muted {
-                        "Muet".into()
-                    } else {
-                        format!("{} %", v.percent)
-                    },
-                    Some(f64::from(v.percent.min(100)) / 100.0),
+        // Contenu fermé : (icône, texte, anneau/barre, ton, alerte)
+        let none = (None, String::new(), None, "", false);
+        let (icon, text, ring, tone, alert): (Option<Icon>, String, Option<f64>, &str, bool) =
+            match &flash {
+                Some(Flash::Notification(s)) => (Some(Icon::Bell), s.clone(), None, "notif", false),
+                Some(Flash::TimerDone) => (
+                    Some(Icon::Timer),
+                    "Terminé".into(),
+                    Some(1.0),
+                    "alert",
+                    true,
+                ),
+                Some(Flash::Volume) => match st.volume {
+                    Some(v) => (
+                        Some(volume_icon(v)),
+                        if v.muted {
+                            "Muet".into()
+                        } else {
+                            String::new()
+                        },
+                        Some(if v.muted {
+                            0.0
+                        } else {
+                            f64::from(v.percent.min(100)) / 100.0
+                        }),
+                        "volume",
+                        false,
+                    ),
+                    None => none,
+                },
+                Some(Flash::Plug) => match st.battery {
+                    Some(b) => (
+                        Some(Icon::Battery(b.percent, b.state == ChargeState::Charging)),
+                        format!("{} %", b.percent),
+                        Some(f64::from(b.percent) / 100.0),
+                        if b.is_low() { "alert" } else { "battery" },
+                        b.is_low(),
+                    ),
+                    None => none,
+                },
+                None if timer_active => (
+                    Some(Icon::Timer),
+                    st.timer.label(),
+                    Some(st.timer.fraction_left()),
+                    "timer",
                     false,
                 ),
-                None => (None, String::new(), None, false),
-            },
-            Some(Flash::Plug) => match st.battery {
-                Some(b) => (
-                    Some(battery_icon(b).into()),
-                    format!("{} %", b.percent),
-                    Some(f64::from(b.percent) / 100.0),
-                    b.is_low(),
-                ),
-                None => (None, String::new(), None, false),
-            },
-            None if timer_active => (
-                Some("alarm-symbolic".into()),
-                st.timer.label(),
-                Some(st.timer.fraction_left()),
-                false,
-            ),
-            None => (None, String::new(), None, false),
-        };
+                None => none,
+            };
         let show_media = flash.is_none() && !timer_active && has_media;
         let activity = icon.is_some() || show_media;
-        if let Some(i) = &icon {
-            w.left_icon.set_icon_name(Some(i));
+        let is_volume = matches!(flash, Some(Flash::Volume));
+        for t in ["timer", "notif", "battery", "alert", "volume"] {
+            let c = format!("tone-{t}");
+            if t == tone {
+                w.closed.add_css_class(&c);
+            } else {
+                w.closed.remove_css_class(&c);
+            }
+        }
+        if let Some(i) = icon {
+            w.left_icon.set(i);
             w.left_stack.set_visible_child_name("icon");
         } else if show_media {
-            w.left_stack
-                .set_visible_child_name(if st.art_key.is_some() { "art" } else { "icon" });
-            if st.art_key.is_none() {
-                w.left_icon.set_icon_name(Some("audio-x-generic-symbolic"));
+            if st.art_key.is_some() {
+                w.left_stack.set_visible_child_name("art");
+            } else {
+                w.left_icon.set(Icon::Music);
+                w.left_stack.set_visible_child_name("icon");
             }
         }
         w.left_stack.set_visible(activity);
+        w.idle_dot.set_visible(!activity);
         w.center.set_text(&text);
         w.center.set_visible(!text.is_empty());
         vis.eq_on.set(show_media && playing);
         vis.ring_frac.set(ring.unwrap_or(0.0));
         vis.ring_alert.set(alert);
-        vis.ring_visible.set(ring.is_some() || show_media);
-        w.right.set_visible(ring.is_some() || show_media);
+        let mode = if ring.is_some() {
+            if is_volume {
+                RightMode::Bar
+            } else {
+                RightMode::Ring
+            }
+        } else if show_media {
+            RightMode::Eq
+        } else {
+            RightMode::None
+        };
+        vis.mode.set(mode);
+        match mode {
+            RightMode::Bar => w.right.set_content_width(84),
+            RightMode::Ring => w.right.set_content_width(22),
+            _ => w.right.set_content_width(20),
+        }
+        if mode == RightMode::Eq {
+            w.right.add_css_class("eq");
+        } else {
+            w.right.remove_css_class("eq");
+        }
+        w.right.set_visible(mode != RightMode::None);
         w.right.queue_draw();
+        w.eq_open.queue_draw();
         w.timer_ring.queue_draw();
 
         // Pages
@@ -345,81 +564,84 @@ impl App {
                     &m.title
                 });
                 w.artist.set_text(&m.artist);
-                w.play_btn.set_icon_name(if m.playing {
-                    "media-playback-pause-symbolic"
-                } else {
-                    "media-playback-start-symbolic"
-                });
+                w.artist.set_visible(!m.artist.is_empty());
+                w.play_icon
+                    .set(if m.playing { Icon::Pause } else { Icon::Play });
             }
             None => {
                 w.title.set_text("Aucune lecture en cours");
                 w.artist.set_text("");
-                w.play_btn.set_icon_name("media-playback-start-symbolic");
+                w.artist.set_visible(false);
+                w.play_icon.set(Icon::Play);
             }
         }
         match st.volume {
             Some(v) => {
                 w.vol_scale.set_sensitive(true);
-                w.mute_btn.set_icon_name(volume_icon(v));
-                w.vol_label.set_text(&if v.muted {
-                    "Muet".to_string()
-                } else {
-                    format!("{} %", v.percent)
-                });
+                w.mute_icon.set(volume_icon(v));
                 if (w.vol_scale.value() - f64::from(v.percent.min(100))).abs() > 0.5 {
                     w.vol_scale.set_value(f64::from(v.percent.min(100)));
                 }
             }
             None => {
                 w.vol_scale.set_sensitive(false);
-                w.vol_label.set_text("Volume indisponible");
+                w.mute_icon.set(Icon::Volume(0));
             }
         }
         match st.battery {
-            Some(b) => w.battery_label.set_text(&format!(
-                "Batterie {} %{}",
-                b.percent,
-                if b.state == ChargeState::Charging {
-                    " (en charge)"
-                } else {
-                    ""
-                }
-            )),
-            None => w.battery_label.set_text(""),
+            Some(b) => {
+                w.battery_label.set_text(&format!("{} %", b.percent));
+                w.battery_icon
+                    .set(Icon::Battery(b.percent, b.state == ChargeState::Charging));
+                w.battery_label.set_visible(true);
+                w.battery_icon.area.set_visible(true);
+            }
+            None => {
+                w.battery_label.set_visible(false);
+                w.battery_icon.area.set_visible(false);
+            }
         }
-        w.timer_label.set_text(&match st.timer.status() {
-            Status::Idle => "—".to_string(),
-            Status::Finished => "Terminé".to_string(),
+        let tstatus = st.timer.status();
+        w.timer_label.set_text(&match tstatus {
+            Status::Idle => "00:00".to_string(),
+            Status::Finished => "00:00".to_string(),
             _ => st.timer.label(),
         });
-        w.pause_btn
-            .set_label(if st.timer.status() == Status::Paused {
-                "Reprendre"
-            } else {
-                "Pause"
-            });
-        w.pause_btn.set_sensitive(matches!(
-            st.timer.status(),
-            Status::Running | Status::Paused
-        ));
-        w.notes_msg.set_text(&st.notes_msg);
-        w.notif_status.set_text(match st.notif_server {
-            Some(true) => "Serveur de notifications actif.",
-            Some(false) => {
-                "Serveur inactif : un autre démon de notifications est en cours d'exécution."
-            }
-            None => "",
+        w.timer_sub.set_text(match tstatus {
+            Status::Idle => "Choisis une durée",
+            Status::Running => "En cours",
+            Status::Paused => "En pause",
+            Status::Finished => "Terminé",
         });
+        w.pause_icon.set(if tstatus == Status::Paused {
+            Icon::Play
+        } else {
+            Icon::Pause
+        });
+        w.pause_btn
+            .set_sensitive(matches!(tstatus, Status::Running | Status::Paused));
+        w.notes_msg.set_text(&st.notes_msg);
+        w.notes_msg.set_visible(!st.notes_msg.is_empty());
+        let notif_n = st.notifs.iter().count();
+        w.notif_status.set_text(match st.notif_server {
+            Some(false) => {
+                "Un autre démon de notifications est actif : les alertes n'arrivent pas ici."
+            }
+            _ => "",
+        });
+        w.notif_status
+            .set_visible(notif_n == 0 && st.notif_server == Some(false));
         let target = if st.expanded {
             (OPEN_W, OPEN_H)
         } else if activity {
-            (ACTIVE_W, CLOSED_H)
+            (ACTIVE_W, ACTIVE_H)
         } else {
             (IDLE_W, IDLE_H)
         };
         let expanded = st.expanded;
         let cur_target = st.anim.as_ref().map_or(st.size, |a| a.to);
         drop(st);
+        self.update_progress();
         if (cur_target.0 - target.0).abs() > 0.5 || (cur_target.1 - target.1).abs() > 0.5 {
             self.animate_to(target, if expanded { 1.0 } else { 0.0 });
         }
@@ -440,6 +662,11 @@ impl App {
                 from_open: st.open_t,
                 to_open,
                 start: Instant::now(),
+                dur: if to_open > st.open_t {
+                    ANIM_OPEN
+                } else {
+                    ANIM_CLOSE
+                },
             });
             if st.animating {
                 return;
@@ -453,11 +680,12 @@ impl App {
                 st.animating = false;
                 return glib::ControlFlow::Break;
             };
-            let p = (a.start.elapsed().as_secs_f64() / ANIM.as_secs_f64()).clamp(0.0, 1.0);
-            let e = if a.to_open > a.from_open {
-                ease_out_back(p)
+            let p = (a.start.elapsed().as_secs_f64() / a.dur.as_secs_f64()).clamp(0.0, 1.0);
+            let opening = a.to_open > a.from_open || (a.to_open == a.from_open && a.to_open > 0.5);
+            let e = if opening || a.to.0 > a.from.0 {
+                spring_open(p)
             } else {
-                ease_out_cubic(p)
+                settle_close(p)
             };
             let size = (
                 lerp(a.from.0, a.to.0, e).max(40.0),
@@ -484,12 +712,22 @@ impl App {
     fn apply_size(&self, size: (f64, f64), open_t: f64) {
         let w = &self.w;
         // Tailles entières ; bornées par construction.
-        w.island
-            .set_size_request(size.0.round() as i32, size.1.round() as i32);
+        let (iw, ih) = (size.0.round() as i32, size.1.round() as i32);
+        w.island.set_size_request(iw, ih);
+        // Rayon des coins du bas : interpolé, jamais plus que la demi-hauteur.
+        let r = lerp(16.0, 34.0, open_t).min(size.1 / 2.0);
+        w.radius_css.load_from_string(&format!(
+            ".island {{ border-radius: 0 0 {r:.1}px {r:.1}px; }}"
+        ));
         w.closed.set_opacity((1.0 - open_t * 2.0).clamp(0.0, 1.0));
         w.closed.set_visible(open_t < 0.5);
         w.open.set_opacity(((open_t - 0.4) * 2.5).clamp(0.0, 1.0));
         w.open.set_visible(open_t > 0.4);
+        // Seule l'île reçoit les événements ; les marges d'ombre sont traversées.
+        if let Some(surface) = w.window.surface() {
+            let rect = gtk4::cairo::RectangleInt::new(SHADOW_SIDE, 0, iw, ih);
+            surface.set_input_region(Some(&gtk4::cairo::Region::create_rectangle(&rect)));
+        }
     }
 
     fn set_expanded(self: &Rc<Self>, v: bool) {
@@ -511,6 +749,10 @@ impl App {
     }
 
     fn schedule_hover(self: &Rc<Self>, open: bool) {
+        // Mode démonstration : l'état forcé ne doit pas bouger avec le pointeur.
+        if self.st.borrow().demo {
+            return;
+        }
         let gen_now = {
             let mut st = self.st.borrow_mut();
             st.hover_gen = st.hover_gen.wrapping_add(1);
@@ -530,13 +772,30 @@ impl App {
         });
     }
 
+    fn set_glow(&self, rgb: Option<(u8, u8, u8)>) {
+        let css = match rgb {
+            Some((r, g, b)) => {
+                format!(".art-big {{ box-shadow: 0 8px 28px rgba({r},{g},{b},0.5); }}")
+            }
+            None => String::new(),
+        };
+        self.w.glow_css.load_from_string(&css);
+    }
+
     fn on_event(self: &Rc<Self>, ev: Event) {
         match ev {
             Event::Media(m) => {
+                if self.st.borrow().demo {
+                    return; // lecture factice en mode démonstration
+                }
                 let url = m.as_ref().and_then(|m| m.art_url.clone());
                 let changed_art = self.st.borrow().art_key != url;
                 {
                     let mut st = self.st.borrow_mut();
+                    st.media_pos = m
+                        .as_ref()
+                        .and_then(|m| m.position_secs)
+                        .map(|p| (f64::from(p), Instant::now()));
                     st.media = m;
                     if changed_art {
                         st.art_key = None;
@@ -545,6 +804,8 @@ impl App {
                 if changed_art {
                     self.w.left_art.set_paintable(None::<&gdk::Paintable>);
                     self.w.big_art.set_paintable(None::<&gdk::Paintable>);
+                    self.w.art_ph.area.set_visible(true);
+                    self.set_glow(None);
                     if let Some(u) = url {
                         // L'URL a déjà été validée côté backend ; on revalide par prudence.
                         if let Some(src) = parse_art_url(&u) {
@@ -566,11 +827,16 @@ impl App {
                 {
                     self.w.left_art.set_paintable(Some(&tex));
                     self.w.big_art.set_paintable(Some(&tex));
+                    self.w.art_ph.area.set_visible(false);
+                    self.set_glow(average_color(&tex));
                     self.st.borrow_mut().art_key = Some(key);
                     self.refresh();
                 }
             }
             Event::Volume(v) => {
+                if self.st.borrow().demo {
+                    return;
+                }
                 let first = self.st.borrow().volume.is_none();
                 self.st.borrow_mut().volume = Some(v);
                 if first {
@@ -580,6 +846,9 @@ impl App {
                 }
             }
             Event::Battery(b) => {
+                if self.st.borrow().demo {
+                    return;
+                }
                 let prev = self.st.borrow().battery;
                 self.st.borrow_mut().battery = b;
                 let notable = match (prev, b) {
@@ -621,31 +890,49 @@ impl App {
             list.remove(&c);
         }
         let items: Vec<_> = self.st.borrow().notifs.iter().cloned().collect();
+        self.w.notif_count.set_text(&items.len().to_string());
+        self.w.notif_count.set_visible(!items.is_empty());
+        self.w.badge.set_text(&items.len().min(99).to_string());
+        self.w.badge.set_visible(!items.is_empty());
+        if items.is_empty() {
+            let l = dim_label("Aucune notification");
+            l.set_margin_top(8);
+            list.append(&l);
+        }
         for n in items {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-            let l = gtk4::Label::new(None);
-            // Le contenu non fiable est échappé avant d'entrer dans le balisage Pango.
-            l.set_markup(&format!(
-                "<b>{}</b>  <small>{}</small>\n{}",
-                escape_markup(&n.summary),
-                escape_markup(&n.app),
-                escape_markup(&n.body)
-            ));
-            l.set_xalign(0.0);
-            l.set_hexpand(true);
-            l.set_wrap(true);
-            l.set_lines(3);
-            l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            let x = icon_btn("window-close-symbolic");
+            // Texte brut (jamais de balisage) : le contenu non fiable reste inerte.
+            let card = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+            card.add_css_class("card");
+            card.set_size_request(236, -1);
+            let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let app_l = label(&n.app, &["card-app"]);
+            app_l.set_hexpand(true);
+            app_l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            app_l.set_max_width_chars(22);
+            let (x, _) = icons::icon_button(Icon::Close, 14, "mini");
             let app = Rc::clone(self);
             let id = n.id;
             x.connect_clicked(move |_| {
                 app.st.borrow_mut().notifs.dismiss(id);
                 app.rebuild_notifs();
+                app.refresh();
             });
-            row.append(&l);
-            row.append(&x);
-            list.append(&row);
+            top.append(&app_l);
+            top.append(&x);
+            let t = label(&n.summary, &["card-title"]);
+            t.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            t.set_max_width_chars(26);
+            let b = label(&n.body, &["card-body"]);
+            b.set_wrap(true);
+            b.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            b.set_lines(3);
+            b.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            b.set_max_width_chars(28);
+            b.set_valign(gtk4::Align::Start);
+            card.append(&top);
+            card.append(&t);
+            card.append(&b);
+            list.append(&card);
         }
     }
 
@@ -661,16 +948,27 @@ impl App {
             .as_ref()
             .map(|s| s.notes().to_vec())
             .unwrap_or_default();
+        self.w.notes_count.set_text(&items.len().to_string());
+        self.w.notes_count.set_visible(!items.is_empty());
+        if items.is_empty() {
+            let l = dim_label("Aucune note pour l'instant");
+            l.set_margin_top(10);
+            list.append(&l);
+        }
         for n in items {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.add_css_class("card");
             let l = gtk4::Label::new(Some(&n.text)); // texte brut, pas de balisage
             l.set_xalign(0.0);
             l.set_hexpand(true);
             l.set_wrap(true);
+            l.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             l.set_lines(2);
             l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             l.set_selectable(false);
-            let x = icon_btn("edit-delete-symbolic");
+            l.set_valign(gtk4::Align::Center);
+            let (x, _) = icons::icon_button(Icon::Close, 14, "mini");
+            x.set_valign(gtk4::Align::Center);
             let app = Rc::clone(self);
             let id = n.id;
             x.connect_clicked(move |_| {
@@ -709,6 +1007,124 @@ impl App {
         }
         self.st.borrow_mut().notes_msg = msg;
         self.rebuild_notes();
+        self.refresh();
+    }
+
+    /// Lecture factice (titre, progression, pochette dégradée générée en mémoire).
+    fn demo_media(&self) {
+        let tex = demo_art();
+        {
+            let mut st = self.st.borrow_mut();
+            st.media = Some(MediaInfo {
+                bus_name: String::new(),
+                title: "Midnight City".into(),
+                artist: "M83".into(),
+                art_url: None,
+                playing: true,
+                position_secs: Some(96),
+                length_secs: Some(242),
+            });
+            st.media_pos = Some((96.0, Instant::now()));
+            st.art_key = Some("demo".into());
+        }
+        if let Some(t) = tex {
+            self.w.left_art.set_paintable(Some(&t));
+            self.w.big_art.set_paintable(Some(&t));
+            self.w.art_ph.area.set_visible(false);
+            self.set_glow(average_color(t.upcast_ref()));
+        }
+    }
+
+    /// Mode de démonstration, réservé au débogage et aux captures d'écran :
+    /// `ISLET_DEBUG_OPEN=<home|notifications|timer|notes|settings>` ouvre l'île
+    /// sur cette page, `ISLET_DEBUG_CLOSED=<idle|media|timer|volume|battery|
+    /// notification|done>` force un état fermé. Les données (batterie,
+    /// volume, notifications, minuteur, notes) sont factices ; les notes de
+    /// démonstration vont dans un dossier d'exécution, jamais dans les vraies.
+    fn enter_demo(self: &Rc<Self>, open: Option<&str>, closed: Option<&str>) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.demo = true;
+            st.demo_no_media = closed == Some("idle") || open == Some("idle");
+            st.battery = Battery::from_raw(76.0, 2);
+            st.volume = Some(VolumeState {
+                percent: 62,
+                muted: false,
+            });
+            if st.notifs.iter().count() == 0 {
+                for (i, (a, s, b)) in [
+                    (
+                        "Messages",
+                        "Léa",
+                        "On se retrouve à 19 h devant le ciné ? J'ai pris les places.",
+                    ),
+                    (
+                        "Courrier",
+                        "Scolarité",
+                        "Le planning du semestre est disponible sur le portail.",
+                    ),
+                    ("Agenda", "Soutenance", "Demain à 10:00 · Salle B204"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    st.notifs.push(notifications::build(
+                        u32::try_from(i + 1).unwrap_or(1),
+                        a,
+                        s,
+                        b,
+                    ));
+                }
+            }
+            if open == Some("timer") || closed == Some("timer") {
+                st.last_timer_tick = crate::timer::boottime();
+                let _ = st.timer.start_minutes(25);
+                st.timer.advance(Duration::from_secs(438));
+            }
+            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+                .join(format!("islet-demo-{}", std::process::id()));
+            if let Ok((mut store, _)) = NoteStore::open(&dir) {
+                if store.notes().is_empty() {
+                    for t in [
+                        "Soutenance : relire les diapositives",
+                        "Courses : pain, lait, café",
+                        "Idée d'appli : un petit minuteur flottant",
+                    ] {
+                        let _ = store.add(t);
+                    }
+                }
+                st.notes = Some(store);
+            }
+        }
+        if !(closed == Some("idle") || open == Some("idle")) {
+            self.demo_media();
+        }
+        self.rebuild_notes();
+        self.rebuild_notifs();
+        if let Some(c) = closed {
+            let f = match c {
+                "volume" => Some(Flash::Volume),
+                "battery" => Some(Flash::Plug),
+                "notification" => Some(Flash::Notification("Léa : on se retrouve ?".into())),
+                "done" => Some(Flash::TimerDone),
+                _ => None,
+            };
+            if let Some(f) = f {
+                self.set_flash(f, FLASH_DEBUG_SECS);
+            }
+        }
+        if let Some(tab) = open {
+            let page = match tab {
+                "timer" => "timer",
+                "notes" => "notes",
+                "notifications" => "notifs",
+                "settings" => "settings",
+                _ => "media",
+            };
+            self.show_page(page);
+            self.st.borrow_mut().expanded = true;
+        }
         self.refresh();
     }
 }
@@ -753,7 +1169,9 @@ fn ensure_housekeeping(app: &Rc<App>) {
         if app.st.borrow().timer.status() == Status::Running {
             app.refresh();
         }
+        app.update_progress();
         app.w.right.queue_draw();
+        app.w.eq_open.queue_draw();
         app.w.timer_ring.queue_draw();
         if need || app.st.borrow().flash.is_some() {
             glib::ControlFlow::Continue
@@ -764,24 +1182,60 @@ fn ensure_housekeeping(app: &Rc<App>) {
     });
 }
 
-fn build_ring(vis: &Rc<Visual>, size: i32, only_if_visible: bool) -> gtk4::DrawingArea {
+fn alert_color() -> gdk::RGBA {
+    gdk::RGBA::new(1.0, 0.27, 0.23, 1.0)
+}
+
+fn build_ring(vis: &Rc<Visual>, size: i32) -> gtk4::DrawingArea {
     let a = gtk4::DrawingArea::new();
+    a.add_css_class("ring");
     a.set_content_width(size);
     a.set_content_height(size);
     let v = Rc::clone(vis);
     a.set_draw_func(move |area, cr, w, h| {
         let mut c = area.color();
         if v.ring_alert.get() {
-            c = gdk::RGBA::new(1.0, 0.27, 0.23, 1.0);
+            c = alert_color();
         }
-        if !only_if_visible || v.ring_visible.get() {
-            draw_ring(cr, w, h, v.ring_frac.get(), c);
-        }
+        draw_ring(cr, w, h, v.ring_frac.get(), &c);
     });
     a
 }
 
+fn build_eq(vis: &Rc<Visual>, w: i32, h: i32) -> gtk4::DrawingArea {
+    let a = gtk4::DrawingArea::new();
+    a.add_css_class("eq");
+    a.set_content_width(w);
+    a.set_content_height(h);
+    let v = Rc::clone(vis);
+    a.set_draw_func(move |area, cr, w, h| {
+        draw_eq(
+            cr,
+            w,
+            h,
+            v.eq_on.get(),
+            v.start.elapsed().as_secs_f64(),
+            &area.color(),
+        );
+    });
+    a
+}
+
+fn header_tab(icon: Icon, name: &'static str) -> (gtk4::Button, &'static str) {
+    let (b, _) = icons::icon_button(icon, 17, "tab");
+    b.set_tooltip_text(Some(match name {
+        "media" => "Lecture",
+        "notifs" => "Notifications",
+        "timer" => "Minuteur",
+        "notes" => "Notes",
+        _ => "Réglages",
+    }));
+    (b, name)
+}
+
 pub fn build(application: &gtk4::Application) {
+    let radius_css = gtk4::CssProvider::new();
+    let glow_css = gtk4::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
         let css = gtk4::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
@@ -790,12 +1244,19 @@ pub fn build(application: &gtk4::Application) {
             &css,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        for p in [&radius_css, &glow_css] {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                p,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
     }
     let vis = Rc::new(Visual {
         eq_on: Cell::new(false),
         ring_frac: Cell::new(0.0),
         ring_alert: Cell::new(false),
-        ring_visible: Cell::new(false),
+        mode: Cell::new(RightMode::None),
         start: Instant::now(),
     });
 
@@ -822,214 +1283,343 @@ pub fn build(application: &gtk4::Application) {
     island.set_overflow(gtk4::Overflow::Hidden);
     island.set_halign(gtk4::Align::Center);
     island.set_valign(gtk4::Align::Start);
+    island.set_margin_start(SHADOW_SIDE);
+    island.set_margin_end(SHADOW_SIDE);
+    island.set_margin_bottom(SHADOW_BOTTOM);
     island.set_child(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
 
     // --- vue fermée
-    let closed = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    closed.set_margin_start(14);
-    closed.set_margin_end(14);
-    closed.set_valign(gtk4::Align::Center);
+    let closed = gtk4::Box::new(gtk4::Orientation::Horizontal, 9);
+    closed.add_css_class("closed");
+    closed.set_margin_start(13);
+    closed.set_margin_end(13);
     let left_stack = gtk4::Stack::new();
-    let left_icon = gtk4::Image::from_icon_name("audio-x-generic-symbolic");
-    left_icon.set_pixel_size(16);
+    let left_icon = IconView::new(Icon::Music, 22, 18);
     let left_art = gtk4::Picture::new();
     left_art.set_content_fit(gtk4::ContentFit::Cover);
-    left_art.set_size_request(22, 22);
+    left_art.set_size_request(24, 24);
     left_art.set_can_shrink(true);
     left_art.add_css_class("art");
     left_art.set_overflow(gtk4::Overflow::Hidden);
-    left_stack.add_named(&left_icon, Some("icon"));
+    left_stack.add_named(&left_icon.area, Some("icon"));
     left_stack.add_named(&left_art, Some("art"));
+    left_stack.set_valign(gtk4::Align::Center);
+    let idle_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    idle_dot.add_css_class("idle-dot");
+    idle_dot.set_hexpand(true);
+    idle_dot.set_halign(gtk4::Align::Center);
+    idle_dot.set_valign(gtk4::Align::Center);
     let center = gtk4::Label::new(None);
-    center.set_hexpand(true);
+    center.add_css_class("center");
     center.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    center.set_max_width_chars(18);
+    center.set_max_width_chars(20);
+    center.set_xalign(0.0);
     let right = gtk4::DrawingArea::new();
-    right.set_content_width(18);
-    right.set_content_height(18);
+    right.set_content_width(20);
+    right.set_content_height(20);
     {
         let v = Rc::clone(&vis);
         right.set_draw_func(move |area, cr, w, h| {
             let mut c = area.color();
             if v.ring_alert.get() {
-                c = gdk::RGBA::new(1.0, 0.27, 0.23, 1.0);
+                c = alert_color();
             }
-            if !v.ring_visible.get() {
-                return;
-            }
-            if v.eq_on.get() || v.ring_frac.get() == 0.0 && !v.ring_alert.get() {
-                draw_eq(cr, w, h, v.eq_on.get(), v.start.elapsed().as_secs_f64(), c);
-            } else {
-                draw_ring(cr, w, h, v.ring_frac.get(), c);
+            match v.mode.get() {
+                RightMode::None => {}
+                RightMode::Eq => {
+                    draw_eq(cr, w, h, v.eq_on.get(), v.start.elapsed().as_secs_f64(), &c)
+                }
+                RightMode::Ring => draw_ring(cr, w, h, v.ring_frac.get(), &c),
+                RightMode::Bar => draw_bar(cr, w, h, v.ring_frac.get(), &c),
             }
         });
     }
-    let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    left_stack.set_valign(gtk4::Align::Center);
     right.set_valign(gtk4::Align::Center);
+    let fill = spacer();
     closed.append(&left_stack);
     closed.append(&center);
-    closed.append(&spacer);
+    closed.append(&fill);
+    closed.append(&idle_dot);
     closed.append(&right);
     closed.set_halign(gtk4::Align::Fill);
     closed.set_valign(gtk4::Align::Center);
 
     // --- vue ouverte
-    let open = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    open.set_size_request(OPEN_W as i32, OPEN_H as i32);
+    let open = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    open.set_size_request(OPEN_W as i32 - 48, OPEN_H as i32 - 30);
     open.set_halign(gtk4::Align::Center);
     open.set_valign(gtk4::Align::Start);
-    open.set_margin_top(14);
-    open.set_margin_bottom(14);
-    open.set_margin_start(20);
-    open.set_margin_end(20);
+    open.set_margin_top(12);
+    open.set_margin_bottom(18);
+    open.set_margin_start(24);
+    open.set_margin_end(24);
     open.set_visible(false);
     let pages = gtk4::Stack::new();
     pages.set_vexpand(true);
-    let switcher = gtk4::StackSwitcher::new();
-    switcher.set_stack(Some(&pages));
-    switcher.set_halign(gtk4::Align::Center);
+    pages.set_vhomogeneous(false);
+    pages.set_hhomogeneous(false);
+    pages.set_transition_type(gtk4::StackTransitionType::Crossfade);
+    pages.set_transition_duration(170);
+
+    // En-tête : onglets à gauche, batterie + réglages à droite.
+    let tabs_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+    tabs_box.add_css_class("tabs");
+    let (t_home, n_home) = header_tab(Icon::Home, "media");
+    let (t_bell, n_bell) = header_tab(Icon::Bell, "notifs");
+    let (t_timer, n_timer) = header_tab(Icon::Timer, "timer");
+    let (t_notes, n_notes) = header_tab(Icon::Note, "notes");
+    let badge = gtk4::Label::new(None);
+    badge.add_css_class("badge");
+    badge.set_valign(gtk4::Align::Center);
+    badge.set_visible(false);
+    tabs_box.append(&t_home);
+    tabs_box.append(&t_bell);
+    tabs_box.append(&badge);
+    tabs_box.append(&t_timer);
+    tabs_box.append(&t_notes);
+    let battery_label = label("", &["battery-text"]);
+    battery_label.set_visible(false);
+    let battery_icon = IconView::new(Icon::Battery(100, false), 28, 16);
+    battery_icon.area.set_visible(false);
+    battery_icon.area.add_css_class("battery-ico");
+    let (gear, _) = icons::icon_button(Icon::Gear, 19, "gear");
+    gear.set_tooltip_text(Some("Réglages"));
+    let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    header.append(&tabs_box);
+    header.append(&spacer());
+    header.append(&battery_label);
+    header.append(&battery_icon.area);
+    header.append(&gear);
 
     // Page lecture
     let big_art = gtk4::Picture::new();
-    big_art.set_size_request(96, 96);
+    big_art.set_size_request(88, 88);
     big_art.set_content_fit(gtk4::ContentFit::Cover);
     big_art.set_can_shrink(true);
-    big_art.set_overflow(gtk4::Overflow::Hidden);
-    big_art.add_css_class("art-big");
-    big_art.set_valign(gtk4::Align::Start);
-    let title = gtk4::Label::new(None);
-    title.add_css_class("title");
-    title.set_xalign(0.0);
+    let art_ph = IconView::new(Icon::Music, 36, 36);
+    art_ph.area.add_css_class("art-ph");
+    let art_ov = gtk4::Overlay::new();
+    art_ov.set_child(Some(&big_art));
+    art_ov.add_overlay(&art_ph.area);
+    let art_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    art_box.add_css_class("art-big");
+    art_box.set_overflow(gtk4::Overflow::Hidden);
+    art_box.set_valign(gtk4::Align::Center);
+    art_box.append(&art_ov);
+    let title = label("", &["track-title"]);
     title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    title.set_max_width_chars(30);
-    let artist = dim_label("");
+    title.set_max_width_chars(34);
+    let artist = label("", &["track-artist"]);
     artist.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    artist.set_max_width_chars(30);
-    let prev = icon_btn("media-seek-backward-symbolic");
-    let play_btn = icon_btn("media-playback-start-symbolic");
-    let next = icon_btn("media-seek-forward-symbolic");
-    let ctrl = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    artist.set_max_width_chars(36);
+    let tcol = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+    tcol.set_valign(gtk4::Align::Center);
+    tcol.set_hexpand(true);
+    tcol.append(&title);
+    tcol.append(&artist);
+    let eq_open = build_eq(&vis, 22, 22);
+    eq_open.set_valign(gtk4::Align::Start);
+    eq_open.set_margin_top(10);
+    let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+    top_row.append(&art_box);
+    top_row.append(&tcol);
+    top_row.append(&eq_open);
+
+    let time_l = label("–:––", &["time"]);
+    time_l.set_width_chars(5);
+    let time_r = label("–:––", &["time"]);
+    time_r.set_width_chars(5);
+    time_r.set_xalign(1.0);
+    let progress = gtk4::ProgressBar::new();
+    progress.add_css_class("track");
+    progress.set_hexpand(true);
+    progress.set_valign(gtk4::Align::Center);
+    let prog_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    prog_row.append(&time_l);
+    prog_row.append(&progress);
+    prog_row.append(&time_r);
+
+    let (prev, _) = icons::icon_button(Icon::Prev, 22, "ctl");
+    let (play_btn, play_icon) = icons::icon_button(Icon::Play, 26, "ctl");
+    let (next, _) = icons::icon_button(Icon::Next, 22, "ctl");
+    prev.set_tooltip_text(Some("Précédent"));
+    play_btn.set_tooltip_text(Some("Lecture / pause"));
+    next.set_tooltip_text(Some("Suivant"));
+    let ctrl = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     ctrl.append(&prev);
     ctrl.append(&play_btn);
     ctrl.append(&next);
-    let mute_btn = icon_btn("audio-volume-high-symbolic");
+    let (mute_btn, mute_icon) = icons::icon_button(Icon::Volume(3), 18, "mute");
+    mute_btn.set_tooltip_text(Some("Couper le son"));
     let vol_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
-    vol_scale.set_hexpand(true);
+    vol_scale.set_size_request(150, -1);
+    vol_scale.set_valign(gtk4::Align::Center);
     vol_scale.set_draw_value(false);
-    let vol_label = dim_label("");
-    let vol_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    vol_row.append(&mute_btn);
-    vol_row.append(&vol_scale);
-    vol_row.append(&vol_label);
-    let battery_label = dim_label("");
-    let info = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    info.set_hexpand(true);
-    info.append(&title);
-    info.append(&artist);
-    info.append(&ctrl);
-    info.append(&vol_row);
-    info.append(&battery_label);
-    let media_page = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-    media_page.append(&big_art);
-    media_page.append(&info);
-    pages.add_titled(&media_page, Some("media"), "Lecture");
+    let ctl_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    ctl_row.append(&ctrl);
+    ctl_row.append(&spacer());
+    ctl_row.append(&mute_btn);
+    ctl_row.append(&vol_scale);
+    let media_page = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    media_page.append(&top_row);
+    media_page.append(&prog_row);
+    media_page.append(&ctl_row);
+    pages.add_named(&media_page, Some("media"));
 
     // Page minuteur
-    let timer_ring = build_ring(&vis, 84, false);
-    let timer_label = gtk4::Label::new(Some("—"));
-    timer_label.add_css_class("title");
+    let timer_ring = build_ring(&vis, 148);
+    let timer_label = label("00:00", &["ring-digits"]);
+    timer_label.set_xalign(0.5);
+    let timer_sub = label("", &["ring-sub"]);
+    timer_sub.set_xalign(0.5);
+    let digits = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    digits.set_valign(gtk4::Align::Center);
+    digits.set_halign(gtk4::Align::Center);
+    digits.append(&timer_label);
+    digits.append(&timer_sub);
     let ring_overlay = gtk4::Overlay::new();
     ring_overlay.set_child(Some(&timer_ring));
-    ring_overlay.add_overlay(&timer_label);
+    ring_overlay.add_overlay(&digits);
+    ring_overlay.set_valign(gtk4::Align::Center);
     let presets = gtk4::FlowBox::new();
     presets.set_selection_mode(gtk4::SelectionMode::None);
-    presets.set_max_children_per_line(7);
+    presets.set_min_children_per_line(4);
+    presets.set_max_children_per_line(4);
     presets.set_homogeneous(true);
-    let pause_btn = gtk4::Button::with_label("Pause");
+    presets.set_column_spacing(8);
+    presets.set_row_spacing(8);
+    let (pause_btn, pause_icon) = icons::icon_button(Icon::Pause, 20, "round");
+    pause_btn.set_tooltip_text(Some("Pause / reprendre"));
+    let (cancel_btn, _) = icons::icon_button(Icon::Close, 18, "round");
+    cancel_btn.set_tooltip_text(Some("Annuler"));
     let plus_btn = gtk4::Button::with_label("+1 min");
-    let cancel_btn = gtk4::Button::with_label("Annuler");
-    let tctl = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    tctl.append(&plus_btn);
+    plus_btn.add_css_class("pill");
+    plus_btn.set_valign(gtk4::Align::Center);
+    let tctl = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     tctl.append(&pause_btn);
     tctl.append(&cancel_btn);
-    let tright = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    tctl.append(&plus_btn);
+    let tright = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     tright.set_hexpand(true);
     tright.set_valign(gtk4::Align::Center);
-    tright.append(&presets);
     tright.append(&tctl);
-    let timer_page = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-    ring_overlay.set_valign(gtk4::Align::Center);
+    tright.append(&presets);
+    let timer_page = gtk4::Box::new(gtk4::Orientation::Horizontal, 28);
+    timer_page.set_margin_start(6);
     timer_page.append(&ring_overlay);
     timer_page.append(&tright);
-    pages.add_titled(&timer_page, Some("timer"), "Minuteur");
+    pages.add_named(&timer_page, Some("timer"));
 
     // Page notes
     let notes_entry = gtk4::Entry::new();
     notes_entry.set_max_length(i32::try_from(notes::MAX_NOTE_CHARS).unwrap_or(2000));
     notes_entry.set_placeholder_text(Some("Nouvelle note…"));
     notes_entry.set_hexpand(true);
-    let add_btn = gtk4::Button::with_label("Ajouter");
-    let nrow = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    nrow.append(&notes_entry);
-    nrow.append(&add_btn);
-    let notes_list = gtk4::ListBox::new();
-    notes_list.set_selection_mode(gtk4::SelectionMode::None);
+    let (add_btn, _) = icons::icon_button(Icon::Plus, 18, "accent");
+    add_btn.set_tooltip_text(Some("Ajouter la note"));
+    let notes_count = label("0", &["count"]);
+    notes_count.set_xalign(0.5);
+    notes_count.set_valign(gtk4::Align::Center);
+    let nhead = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    nhead.append(&label("Notes", &["heading"]));
+    nhead.append(&notes_count);
+    notes_entry.set_margin_start(14);
+    nhead.append(&notes_entry);
+    nhead.append(&add_btn);
+    let notes_list = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     let nscroll = gtk4::ScrolledWindow::new();
     nscroll.set_child(Some(&notes_list));
     nscroll.set_vexpand(true);
-    let notes_msg = dim_label("");
-    let notes_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    notes_page.append(&nrow);
+    nscroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    let notes_msg = label("", &["dim", "small"]);
+    notes_msg.set_visible(false);
+    let notes_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    notes_page.append(&nhead);
     notes_page.append(&nscroll);
     notes_page.append(&notes_msg);
-    pages.add_titled(&notes_page, Some("notes"), "Notes");
+    pages.add_named(&notes_page, Some("notes"));
 
     // Page notifications
-    let notif_list = gtk4::ListBox::new();
-    notif_list.set_selection_mode(gtk4::SelectionMode::None);
+    let notif_count = label("0", &["count"]);
+    notif_count.set_xalign(0.5);
+    notif_count.set_valign(gtk4::Align::Center);
+    let clear_btn = gtk4::Button::with_label("Tout effacer");
+    clear_btn.add_css_class("pill");
+    let nh = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    nh.append(&label("Notifications", &["heading"]));
+    nh.append(&notif_count);
+    nh.append(&spacer());
+    nh.append(&clear_btn);
+    let notif_list = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let nlscroll = gtk4::ScrolledWindow::new();
     nlscroll.set_child(Some(&notif_list));
     nlscroll.set_vexpand(true);
-    let notif_status = dim_label("");
+    nlscroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+    let notif_status = label("", &["dim", "small"]);
     notif_status.set_wrap(true);
-    let clear_btn = gtk4::Button::with_label("Tout effacer");
-    clear_btn.set_halign(gtk4::Align::End);
-    let notif_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    notif_status.set_visible(false);
+    let notif_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    notif_page.append(&nh);
     notif_page.append(&nlscroll);
     notif_page.append(&notif_status);
-    notif_page.append(&clear_btn);
-    pages.add_titled(&notif_page, Some("notifs"), "Notifications");
+    pages.add_named(&notif_page, Some("notifs"));
 
     // Page réglages
-    let autostart_switch = gtk4::Switch::new();
-    autostart_switch.set_active(autostart::is_enabled());
+    // Interrupteur dessiné maison (le rendu des GtkSwitch dépend trop du thème).
+    let autostart_switch = gtk4::ToggleButton::new();
+    autostart_switch.add_css_class("sw");
     autostart_switch.set_valign(gtk4::Align::Center);
+    let knob_on = Rc::new(Cell::new(autostart::is_enabled()));
+    autostart_switch.set_active(knob_on.get());
+    let knob = gtk4::DrawingArea::new();
+    knob.set_content_width(52);
+    knob.set_content_height(30);
+    {
+        let on = Rc::clone(&knob_on);
+        knob.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (f64::from(w), f64::from(h));
+            let r = h / 2.0 - 3.0;
+            let x = if on.get() { w - r - 3.0 } else { r + 3.0 };
+            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+            cr.arc(x, h / 2.0, r, 0.0, TAU);
+            let _ = cr.fill();
+        });
+    }
+    autostart_switch.set_child(Some(&knob));
     let arow = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-    let alabel = gtk4::Label::new(Some("Lancer Islet à l'ouverture de session"));
+    let alabel = label("Lancer Islet à l'ouverture de session", &["card-title"]);
     alabel.set_hexpand(true);
-    alabel.set_xalign(0.0);
     arow.append(&alabel);
     arow.append(&autostart_switch);
-    let set_status = dim_label("");
+    let set_status = label("", &["dim", "small"]);
     set_status.set_wrap(true);
-    let mode = dim_label(if layer {
-        "Affichage : layer-shell Wayland. Thème : suit le système."
-    } else {
-        "Affichage : fenêtre simple (layer-shell indisponible). Thème : suit le système."
-    });
+    let mode = label(
+        if layer {
+            "Affichage : layer-shell Wayland. Thème : suit le système."
+        } else {
+            "Affichage : fenêtre simple (layer-shell indisponible). Thème : suit le système."
+        },
+        &["dim", "small"],
+    );
     mode.set_wrap(true);
+    let sgroup = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    sgroup.add_css_class("card");
+    sgroup.append(&arow);
+    sgroup.append(&mode);
     let quit_btn = gtk4::Button::with_label("Quitter Islet");
-    quit_btn.set_halign(gtk4::Align::End);
-    let set_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    set_page.append(&arow);
-    set_page.append(&mode);
-    set_page.append(&set_status);
-    set_page.append(&quit_btn);
-    pages.add_titled(&set_page, Some("settings"), "Réglages");
+    quit_btn.add_css_class("pill");
+    quit_btn.add_css_class("dangerpill");
+    let srow = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    set_status.set_hexpand(true);
+    srow.append(&set_status);
+    srow.append(&quit_btn);
+    let set_page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    set_page.append(&label("Réglages", &["heading"]));
+    set_page.append(&sgroup);
+    set_page.append(&srow);
+    pages.add_named(&set_page, Some("settings"));
 
-    open.append(&switcher);
+    open.append(&header);
     open.append(&pages);
 
     island.add_overlay(&closed);
@@ -1040,13 +1630,10 @@ pub fn build(application: &gtk4::Application) {
     window.set_child(Some(&island));
     apply_theme(&island);
 
-    for i in 1..=25u32 {
-        if matches!(i, 1 | 2 | 3 | 5 | 10 | 15 | 20 | 25) {
-            let b = gtk4::Button::with_label(&format!("{i}"));
-            b.add_css_class("preset");
-            presets.insert(&b, -1);
-            let _ = i;
-        }
+    for i in [1u32, 3, 5, 10, 15, 20, 25, 45] {
+        let b = gtk4::Button::with_label(&format!("{i} min"));
+        b.add_css_class("preset");
+        presets.insert(&b, -1);
     }
 
     // Stockage des notes
@@ -1071,6 +1658,13 @@ pub fn build(application: &gtk4::Application) {
         application.connect_shutdown(move |_| pactl.kill());
     }
 
+    let tab_buttons: Vec<(&'static str, gtk4::Button)> = vec![
+        (n_home, t_home),
+        (n_bell, t_bell),
+        (n_timer, t_timer),
+        (n_notes, t_notes),
+        ("settings", gear.clone()),
+    ];
     let w = Widgets {
         window: window.clone(),
         island: island.clone(),
@@ -1079,29 +1673,45 @@ pub fn build(application: &gtk4::Application) {
         left_stack,
         left_icon,
         left_art,
+        idle_dot,
         center,
         right,
         big_art,
+        art_ph,
+        eq_open,
         title,
         artist,
-        play_btn: play_btn.clone(),
+        play_icon,
         vol_scale: vol_scale.clone(),
-        vol_label,
-        mute_btn: mute_btn.clone(),
+        mute_icon,
+        time_l,
+        time_r,
+        progress,
         battery_label,
+        battery_icon,
+        badge,
+        tabs: tab_buttons,
+        pages,
         timer_ring,
         timer_label,
+        timer_sub,
         pause_btn: pause_btn.clone(),
+        pause_icon,
         notes_entry: notes_entry.clone(),
         notes_list,
+        notes_count,
         notes_msg,
         notif_list,
+        notif_count,
         notif_status,
         set_status: set_status.clone(),
+        radius_css,
+        glow_css,
     };
     let app = Rc::new(App {
         st: RefCell::new(State {
             media: None,
+            media_pos: None,
             volume: None,
             battery: None,
             notifs: NotifStore::default(),
@@ -1121,15 +1731,37 @@ pub fn build(application: &gtk4::Application) {
             housekeeping: false,
             vol_pending: None,
             vol_scheduled: false,
+            demo: false,
+            demo_no_media: false,
         }),
         w,
         vis,
         backend: handle,
-        layer,
     });
     app.apply_size((IDLE_W, IDLE_H), 0.0);
+    app.show_page("media");
     app.rebuild_notes();
+    app.rebuild_notifs();
     app.refresh();
+    {
+        // La région d'entrée n'existe qu'une fois la surface créée.
+        let a = Rc::clone(&app);
+        window.connect_map(move |_| {
+            let (size, open_t) = {
+                let st = a.st.borrow();
+                (st.size, st.open_t)
+            };
+            a.apply_size(size, open_t);
+        });
+    }
+    // Débogage uniquement : voir `App::enter_demo`. Sans effet si non défini.
+    {
+        let dbg_open = std::env::var("ISLET_DEBUG_OPEN").ok();
+        let dbg_closed = std::env::var("ISLET_DEBUG_CLOSED").ok();
+        if dbg_open.is_some() || dbg_closed.is_some() {
+            app.enter_demo(dbg_open.as_deref(), dbg_closed.as_deref());
+        }
+    }
 
     // --- signaux
     {
@@ -1139,6 +1771,10 @@ pub fn build(application: &gtk4::Application) {
                 a.on_event(ev);
             }
         });
+    }
+    for (name, btn) in app.w.tabs.clone() {
+        let a = Rc::clone(&app);
+        btn.connect_clicked(move |_| a.show_page(name));
     }
     {
         let motion = gtk4::EventControllerMotion::new();
@@ -1150,6 +1786,9 @@ pub fn build(application: &gtk4::Application) {
         let click = gtk4::GestureClick::new();
         let a = Rc::clone(&app);
         click.connect_released(move |_, _, _, _| {
+            if a.st.borrow().demo {
+                return;
+            }
             let ex = {
                 // Un seul emprunt : `borrow_mut()` + `borrow()` dans la même
                 // instruction panique (RefCell déjà emprunté).
@@ -1217,7 +1856,11 @@ pub fn build(application: &gtk4::Application) {
             child = c.next_sibling();
             if let Some(fc) = c.downcast_ref::<gtk4::FlowBoxChild>()
                 && let Some(btn) = fc.child().and_downcast::<gtk4::Button>()
-                && let Some(min) = btn.label().and_then(|l| l.parse::<u32>().ok())
+                && let Some(min) = btn.label().and_then(|l| {
+                    l.split_whitespace()
+                        .next()
+                        .and_then(|n| n.parse::<u32>().ok())
+                })
             {
                 let a = Rc::clone(&app);
                 btn.connect_clicked(move |_| {
@@ -1265,19 +1908,25 @@ pub fn build(application: &gtk4::Application) {
         clear_btn.connect_clicked(move |_| {
             a.st.borrow_mut().notifs.clear();
             a.rebuild_notifs();
+            a.refresh();
         });
         let a = Rc::clone(&app);
-        autostart_switch.connect_state_set(move |sw, on| {
+        let busy = Rc::new(Cell::new(false));
+        autostart_switch.connect_toggled(move |sw| {
+            if busy.replace(true) {
+                return;
+            }
+            let on = sw.is_active();
             match autostart::set_enabled(on) {
                 Ok(()) => a.w.set_status.set_text(""),
                 Err(e) => {
                     a.w.set_status.set_text(&format!("Échec : {}", e.kind()));
                     sw.set_active(!on);
-                    return glib::Propagation::Stop;
                 }
             }
-            sw.set_state(on);
-            glib::Propagation::Stop
+            knob_on.set(sw.is_active());
+            knob.queue_draw();
+            busy.set(false);
         });
         let application = application.clone();
         quit_btn.connect_clicked(move |_| application.quit());
@@ -1294,6 +1943,5 @@ pub fn build(application: &gtk4::Application) {
             }
         }
     }
-    let _ = app.layer;
     window.present();
 }
