@@ -16,6 +16,7 @@ mod autostart;
 mod backend;
 mod battery;
 mod calendar;
+mod config;
 mod icons;
 mod notes;
 mod notifications;
