@@ -302,25 +302,32 @@ fn draw_ring(cr: &gtk4::cairo::Context, w: i32, h: i32, frac: f64, color: &gdk::
     }
 }
 
-/// Égaliseur : barres arrondies animées (statiques et basses en pause).
+/// Hauteur relative (0..=1) de la barre `i` de l'égaliseur : discrète, avec
+/// une faible amplitude (de 0,30 à 0,70 en lecture, 0,30 en pause).
+fn eq_level(i: u32, playing: bool, t: f64) -> f64 {
+    if !playing {
+        return 0.30;
+    }
+    let phase = f64::from(i) * 1.9;
+    0.30 + 0.40 * ((t * (4.2 + f64::from(i) * 0.9) + phase).sin() * 0.5 + 0.5)
+}
+
+/// Égaliseur : 3 fines barres arrondies, courtes et centrées (statiques et
+/// basses en pause). Les barres ne dépassent jamais 60 % de la hauteur (et
+/// 11 px), quelle que soit la taille de la zone.
 fn draw_eq(cr: &gtk4::cairo::Context, w: i32, h: i32, playing: bool, t: f64, color: &gdk::RGBA) {
     let (w, h) = (f64::from(w), f64::from(h));
-    set_src(cr, color, 1.0);
-    let bars = 4;
-    let bw = 3.0;
-    let gap = ((w - bw * f64::from(bars)) / f64::from(bars - 1)).max(1.0);
+    set_src(cr, color, 0.9);
+    let bars = 3_u32;
+    let bw = 2.0;
+    let gap = 2.0;
     let total = bw * f64::from(bars) + gap * f64::from(bars - 1);
-    let x0 = (w - total) / 2.0 + bw / 2.0;
+    let x0 = ((w - total) / 2.0).max(0.0) + bw / 2.0;
+    let max_h = (h * 0.6).min(11.0).max(bw);
     cr.set_line_width(bw);
     cr.set_line_cap(gtk4::cairo::LineCap::Round);
     for i in 0..bars {
-        let phase = f64::from(i) * 1.7;
-        let level = if playing {
-            0.28 + 0.72 * ((t * (4.6 + f64::from(i) * 1.1) + phase).sin() * 0.5 + 0.5)
-        } else {
-            0.22
-        };
-        let bh = ((h - bw) * level).max(0.0);
+        let bh = ((max_h - bw) * eq_level(i, playing, t)).max(0.0) + 0.01;
         let x = x0 + f64::from(i) * (bw + gap);
         cr.move_to(x, h / 2.0 - bh / 2.0);
         cr.line_to(x, h / 2.0 + bh / 2.0);
@@ -659,7 +666,7 @@ impl App {
         let right_w = match mode {
             RightMode::Bar => 72,
             RightMode::Ring | RightMode::Dot => ico,
-            RightMode::Eq => ico.max(18),
+            RightMode::Eq => 12,
             RightMode::None => 0,
         };
         w.right.set_content_width(right_w.max(1));
@@ -1818,9 +1825,9 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     tcol.set_hexpand(true);
     tcol.append(&title);
     tcol.append(&artist);
-    let eq_open = build_eq(&vis, 22, 22);
+    let eq_open = build_eq(&vis, 14, 14);
     eq_open.set_valign(gtk4::Align::Start);
-    eq_open.set_margin_top(10);
+    eq_open.set_margin_top(14);
     let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
     top_row.append(&art_box);
     top_row.append(&tcol);
@@ -2418,6 +2425,17 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eq_levels_stay_subtle() {
+        for i in 0..3 {
+            for k in 0..400 {
+                let l = eq_level(i, true, f64::from(k) * 0.05);
+                assert!((0.29..=0.71).contains(&l), "niveau {l}");
+            }
+            assert!((eq_level(i, false, 3.0) - 0.30).abs() < 1e-9);
+        }
+    }
 
     #[test]
     fn spring_starts_at_zero_ends_at_one_with_small_overshoot() {
