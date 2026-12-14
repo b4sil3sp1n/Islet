@@ -9,7 +9,8 @@ use async_channel::Sender;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command as Proc, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
@@ -49,7 +50,12 @@ pub enum Command {
     Previous,
     SetVolume(u8),
     ToggleMute,
-    DesktopNotify { summary: String, body: String },
+    /// Interne : réveil par le thread `pactl subscribe`.
+    Wake,
+    DesktopNotify {
+        summary: String,
+        body: String,
+    },
 }
 
 pub struct Handle {
@@ -343,7 +349,7 @@ fn start_notification_server(conn: &Connection, tx: &Sender<Event>) -> bool {
     )
 }
 
-fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>) {
+fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>, wake: mpsc::Sender<Command>) {
     let conn = zbus::blocking::connection::Builder::session()
         .and_then(|b| b.method_timeout(CALL_TIMEOUT).build())
         .ok();
@@ -356,14 +362,37 @@ fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>) {
     let mut last_bat: Option<Option<Battery>> = None;
     let mut tick = 0u32;
     let mut current_player = String::new();
+    let watcher = spawn_volume_watcher(wake);
+    let start = Instant::now();
+    let mut next_media = start;
+    let mut next_vol = start;
+    let mut last_vol_poll = start;
     loop {
-        match rx.recv_timeout(Duration::from_secs(1)) {
+        // Volume : piloté par les événements du serveur audio quand `pactl
+        // subscribe` est disponible (sondage de sécurité toutes les 30 s),
+        // sinon sondage `wpctl` chaque seconde.
+        let event_driven = watcher
+            .as_ref()
+            .is_some_and(|w| w.alive.load(Ordering::Relaxed));
+        let dirty = event_driven
+            && watcher
+                .as_ref()
+                .is_some_and(|w| w.dirty.load(Ordering::Relaxed));
+        let mut deadline = next_media.min(next_vol);
+        if dirty {
+            deadline = deadline.min(last_vol_poll + VOLUME_DEBOUNCE);
+        }
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(wait) {
             Ok(cmd) => match cmd {
+                Command::Wake => {}
                 Command::SetVolume(p) => {
                     let _ = run_wpctl(&volume::set_volume_args(p));
+                    next_vol = Instant::now();
                 }
                 Command::ToggleMute => {
                     let _ = run_wpctl(&volume::toggle_mute_args());
+                    next_vol = Instant::now();
                 }
                 Command::PlayPause | Command::Next | Command::Previous => {
                     if let Some(c) = &conn {
@@ -384,32 +413,120 @@ fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
-        if let Some(c) = &conn {
-            let media = poll_media(c);
-            current_player = media
-                .as_ref()
-                .map(|m| m.bus_name.clone())
-                .unwrap_or_default();
-            if last_media.as_ref() != Some(&media)
-                && tx.try_send(Event::Media(media.clone())).is_ok()
-            {
-                last_media = Some(media);
-            }
-            if tick % 5 == 0 {
-                let bat = poll_battery(c);
-                if last_bat.as_ref() != Some(&bat) && tx.try_send(Event::Battery(bat)).is_ok() {
-                    last_bat = Some(bat);
+        let now = Instant::now();
+        if now >= next_media {
+            next_media = now + Duration::from_secs(1);
+            if let Some(c) = &conn {
+                let media = poll_media(c);
+                current_player = media
+                    .as_ref()
+                    .map(|m| m.bus_name.clone())
+                    .unwrap_or_default();
+                if last_media.as_ref() != Some(&media)
+                    && tx.try_send(Event::Media(media.clone())).is_ok()
+                {
+                    last_media = Some(media);
+                }
+                if tick % 5 == 0 {
+                    let bat = poll_battery(c);
+                    if last_bat.as_ref() != Some(&bat) && tx.try_send(Event::Battery(bat)).is_ok() {
+                        last_bat = Some(bat);
+                    }
                 }
             }
+            tick = tick.wrapping_add(1);
         }
-        if let Some(v) = poll_volume()
-            && last_vol != Some(v)
-            && tx.try_send(Event::Volume(v)).is_ok()
-        {
-            last_vol = Some(v);
+        let event_driven = watcher
+            .as_ref()
+            .is_some_and(|w| w.alive.load(Ordering::Relaxed));
+        let dirty = event_driven
+            && watcher
+                .as_ref()
+                .is_some_and(|w| w.dirty.load(Ordering::Relaxed));
+        let vol_due = now >= next_vol
+            || (dirty && now.saturating_duration_since(last_vol_poll) >= VOLUME_DEBOUNCE);
+        if vol_due {
+            if let Some(w) = &watcher {
+                w.dirty.store(false, Ordering::Relaxed);
+            }
+            last_vol_poll = now;
+            next_vol = now
+                + if event_driven {
+                    VOLUME_SAFETY_POLL
+                } else {
+                    Duration::from_secs(1)
+                };
+            if let Some(v) = poll_volume()
+                && last_vol != Some(v)
+                && tx.try_send(Event::Volume(v)).is_ok()
+            {
+                last_vol = Some(v);
+            }
         }
-        tick = tick.wrapping_add(1);
     }
+}
+
+const VOLUME_DEBOUNCE: Duration = Duration::from_millis(100);
+const VOLUME_SAFETY_POLL: Duration = Duration::from_secs(30);
+
+struct VolumeWatcher {
+    /// Vrai tant que `pactl subscribe` tourne.
+    alive: Arc<AtomicBool>,
+    /// Un changement de sink a été signalé depuis le dernier sondage.
+    dirty: Arc<AtomicBool>,
+}
+
+/// Vrai si une ligne de `pactl subscribe` concerne le sink lui-même
+/// (pas les flux : `sink-input` est très bavard pendant la lecture).
+pub fn is_sink_event(line: &str) -> bool {
+    line.len() < 200 && (line.contains(" on sink #") || line.contains(" on server"))
+}
+
+fn pactl_path() -> Option<std::path::PathBuf> {
+    WPCTL_DIRS
+        .iter()
+        .map(|d| std::path::Path::new(d).join("pactl"))
+        .find(|p| p.is_file())
+}
+
+/// Lance `pactl subscribe` (PipeWire-Pulse/PulseAudio) et réveille le thread
+/// principal à chaque changement du sink ; `None` si indisponible (repli : sondage).
+fn spawn_volume_watcher(wake: mpsc::Sender<Command>) -> Option<VolumeWatcher> {
+    use std::io::BufRead;
+    let mut child = Proc::new(pactl_path()?)
+        .arg("subscribe")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let out = child.stdout.take()?;
+    let alive = Arc::new(AtomicBool::new(true));
+    let dirty = Arc::new(AtomicBool::new(false));
+    let (a, d) = (Arc::clone(&alive), Arc::clone(&dirty));
+    std::thread::Builder::new()
+        .name("islet-pactl".into())
+        .spawn(move || {
+            let mut reader = std::io::BufReader::new(out.take(1 << 40));
+            let mut line = String::new();
+            // Lecture bornée par ligne : on ignore tout ce qui dépasse.
+            while let Ok(n) = reader.by_ref().take(256).read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
+                if is_sink_event(&line) && !d.swap(true, Ordering::Relaxed) {
+                    let _ = wake.send(Command::Wake);
+                }
+                line.clear();
+            }
+            a.store(false, Ordering::Relaxed);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = wake.send(Command::Wake);
+        })
+        .ok()?;
+    Some(VolumeWatcher { alive, dirty })
 }
 
 fn art_worker(tx: Sender<Event>, rx: mpsc::Receiver<(String, ArtSource)>) {
@@ -429,14 +546,39 @@ pub fn spawn(tx: Sender<Event>) -> Handle {
     let (ctx, crx) = mpsc::channel();
     let (atx, arx) = mpsc::channel();
     let t1 = tx.clone();
+    let wake = ctx.clone();
     let _ = std::thread::Builder::new()
         .name("islet-backend".into())
-        .spawn(move || run(&t1, &crx));
+        .spawn(move || run(&t1, &crx, wake));
     let _ = std::thread::Builder::new()
         .name("islet-art".into())
         .spawn(move || art_worker(tx, arx));
     Handle {
         commands: ctx,
         art: atx,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sink_events_only() {
+        assert!(is_sink_event("Event 'change' on sink #52"));
+        assert!(is_sink_event("Event 'change' on server #0"));
+        assert!(!is_sink_event("Event 'change' on sink-input #7"));
+        assert!(!is_sink_event("Event 'new' on source #3"));
+        assert!(!is_sink_event(&format!(
+            "Event 'change' on sink #{}",
+            "9".repeat(300)
+        )));
+    }
+
+    #[test]
+    fn wpctl_path_is_absolute_or_absent() {
+        if let Some(p) = wpctl_path() {
+            assert!(p.is_absolute());
+        }
     }
 }
