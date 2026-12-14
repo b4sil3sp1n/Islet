@@ -61,6 +61,38 @@ pub fn build(id: u32, app: &str, summary: &str, body: &str) -> Notif {
     }
 }
 
+/// Seau à jetons : borne le débit des notifications acceptées (anti-inondation).
+/// Chaque notification coûte une reconstruction de la liste côté UI.
+#[derive(Debug)]
+pub struct RateLimiter {
+    tokens: f64,
+    last: std::time::Instant,
+}
+
+impl RateLimiter {
+    pub const BURST: f64 = 20.0;
+    pub const PER_SEC: f64 = 5.0;
+
+    pub fn new(now: std::time::Instant) -> Self {
+        Self {
+            tokens: Self::BURST,
+            last: now,
+        }
+    }
+
+    pub fn allow(&mut self, now: std::time::Instant) -> bool {
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + dt * Self::PER_SEC).min(Self::BURST);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NotifStore {
     items: VecDeque<Notif>,
@@ -117,6 +149,21 @@ mod tests {
         assert_eq!(n.app, "app");
         assert_eq!(n.summary, "x y");
         assert_eq!(n.body, "ok");
+    }
+
+    #[test]
+    fn rate_limiter_bounds_floods_and_recovers() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut r = RateLimiter::new(t0);
+        let ok = (0..1000).filter(|_| r.allow(t0)).count();
+        assert_eq!(ok, 20);
+        // 1 s plus tard : 5 jetons de plus.
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!((0..100).filter(|_| r.allow(t1)).count(), 5);
+        // Longue pause : plafonné à la rafale.
+        let t2 = t1 + Duration::from_secs(3600);
+        assert_eq!((0..100).filter(|_| r.allow(t2)).count(), 20);
     }
 
     #[test]

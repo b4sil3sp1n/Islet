@@ -63,9 +63,31 @@ impl Handle {
     }
 }
 
-/// Exécute `wpctl` (argv fixe, pas de shell) avec un délai maximal.
+/// Répertoires système fiables où chercher `wpctl` (jamais `$PATH`, qui peut
+/// contenir des dossiers inscriptibles par l'utilisateur ou un autre programme).
+const WPCTL_DIRS: [&str; 5] = [
+    "/usr/bin",
+    "/usr/local/bin",
+    "/bin",
+    "/run/current-system/sw/bin", // NixOS
+    "/var/lib/flatpak/exports/bin",
+];
+
+/// Chemin absolu de `wpctl` (résolu une fois), ou `None` s'il est absent.
+fn wpctl_path() -> Option<&'static std::path::Path> {
+    static P: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        WPCTL_DIRS
+            .iter()
+            .map(|d| std::path::Path::new(d).join("wpctl"))
+            .find(|p| p.is_file())
+    })
+    .as_deref()
+}
+
+/// Exécute `wpctl` (chemin absolu, argv fixe, pas de shell) avec un délai maximal.
 fn run_wpctl<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<String> {
-    let mut child = Proc::new("wpctl")
+    let mut child = Proc::new(wpctl_path()?)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -238,6 +260,7 @@ fn desktop_notify(conn: &Connection, summary: &str, body: &str) {
 struct NotificationServer {
     tx: Sender<Event>,
     next_id: AtomicU32,
+    limiter: std::sync::Mutex<notifications::RateLimiter>,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -269,6 +292,14 @@ impl NotificationServer {
                 n
             }
         };
+        let allowed = self
+            .limiter
+            .lock()
+            .map(|mut l| l.allow(Instant::now()))
+            .unwrap_or(false);
+        if !allowed {
+            return id;
+        }
         let notif = notifications::build(id, &app_name, &summary, &body);
         // Canal borné : en cas de saturation, la notification est abandonnée.
         let _ = self.tx.try_send(Event::Notification(notif));
@@ -293,6 +324,7 @@ fn start_notification_server(conn: &Connection, tx: &Sender<Event>) -> bool {
     let srv = NotificationServer {
         tx: tx.clone(),
         next_id: AtomicU32::new(1),
+        limiter: std::sync::Mutex::new(notifications::RateLimiter::new(Instant::now())),
     };
     if conn
         .object_server()
