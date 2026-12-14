@@ -60,6 +60,7 @@ Tout est dessiné localement : icônes tracées avec Cairo (aucune dépendance a
 | **Volume** | HUD de 2 secondes à chaque changement de volume (PipeWire/WirePlumber, via `wpctl`). |
 | **Batterie** | Animation à la mise en charge/débranchement et au passage sous 20 % (UPower). |
 | **Notifications** | L'expéditeur et le message apparaissent à leur arrivée (voir la note sur KDE plus bas). |
+| **Claude** | Quand une réponse de Claude se termine île fermée : étincelle et « Claude a répondu » (teinte neutre, hors niveaux d'agenda). |
 | **Rappels d'agenda** | La capsule clignote dans la couleur du niveau (vert / jaune / rouge) avec « titre · dans 10 min » ; le rouge pulse jusqu'à acquittement. |
 
 ### Île ouverte (survol ou clic)
@@ -69,6 +70,7 @@ Tout est dessiné localement : icônes tracées avec Cairo (aucune dépendance a
 - **Notes** : notes rapides persistantes (200 maximum).
 - **Notifications** : liste des 40 dernières, effaçables. Gardées en mémoire uniquement.
 - **Agenda** : calendrier du mois avec pastilles de couleur par jour, liste du jour en cartes à barre colorée, ajout / modification / suppression (titre, description, date, début, fin facultative, niveau, rappels). Voir [Agenda et rappels](#agenda-et-rappels).
+- **Claude** (étincelle) : discussion avec le programme `claude` (Claude Code) installé sur la machine, avec votre propre connexion. Réponse en direct dans des bulles (markdown léger : gras, italique, listes, code en ligne, blocs de code avec bouton Copier ; texte toujours échappé), bouton Arrêter, bouton « nouvelle conversation » et **liste de vos conversations Claude Code** (sessions de `~/.claude/projects`) : l'historique s'affiche et on peut la poursuivre (`--resume`). Voir [Claude](#claude).
 - **Réglages** : lancement à l'ouverture de session (autostart XDG), épaisseur et décalage du panneau, avances de rappel par niveau, limites par jour / semaine, notifications de bureau ; thème clair/sombre qui suit le système.
 
 `Échap` referme l'île. Elle ne se referme pas tant que vous tapez une note.
@@ -128,15 +130,26 @@ Onglet **calendrier** : choisissez un jour dans le mois (les pastilles indiquent
 - Après une **veille** ou un saut d'horloge, si plusieurs rappels d'un même événement sont dus, seul le plus proche du début est émis (les autres sont marqués « remplacés ») ; un événement terminé depuis plus de 10 min ne déclenche plus rien. Les répétitions et reports du rouge utilisent `CLOCK_BOOTTIME` (veille comprise), insensible aux changements d'heure.
 - Réglages persistants : `$XDG_CONFIG_HOME/islet/config.json` (0600).
 
+### Claude
+
+Les conversations de claude.ai / Claude Desktop n'ont **pas d'API locale** : l'onglet Claude s'appuie donc sur **Claude Code** (`claude`), déjà installé et connecté (`claude` une fois dans un terminal). Islet ne voit, ne demande et ne stocke **aucune clé ni aucun jeton**.
+
+- **Ce qui est lu** (lecture seule) : `~/.claude/projects/*/*.jsonl` (ou `$CLAUDE_CONFIG_DIR/projects`) pour lister les 40 sessions les plus récentes (titre, première demande, projet, date) et afficher les derniers messages (texte seul) de celle que vous ouvrez. Rien n'est exécuté ni copié ailleurs.
+- **Ce qui est envoyé, et où** : Islet n'accède pas au réseau pour Claude. Votre demande est transmise au processus `claude` (entrée standard) ; c'est `claude` qui contacte Anthropic avec votre compte. Reprendre une session = `claude --resume <uuid>`.
+- **Lancement** : binaire cherché dans une liste fixe (`~/.local/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `/usr/local/bin`, `/usr/bin`…, jamais `$PATH`), argv fixe, sans shell, environnement réduit (HOME, LANG, XDG_*, proxys, certificats ; ni clé d'API ni jeton ne sont transmis : connectez-vous avec `claude`). Un seul processus à la fois, délai total 10 min / silence 150 s, réponse ≤ 200 000 caractères, demande ≤ 8000, processus tué à l'arrêt ou à la fermeture d'Islet.
+- **Permissions** (Réglages › Claude, visible dans la puce de l'onglet) : par défaut **lecture seule** (`--permission-mode plan`, outils `Read`, `Grep`, `Glob`) ; option « modifier des fichiers » (`acceptEdits`, + `Edit`, `Write`). Jamais de commande, ni `--dangerously-skip-permissions`. `--permission-prompts none` : **pas d'interface d'autorisation** (hors périmètre) ; ce qui en demanderait une est refusé et le nombre de refus est affiché. Pas de serveurs MCP, seuls vos réglages utilisateur sont chargés (pas de hooks de projet).
+- **Dossier de travail** : `$XDG_DATA_HOME/islet/claude-cwd` (0700) pour une nouvelle conversation ; pour une session reprise, son dossier d'origine s'il existe et vous appartient.
+
 ### Débogage et captures d'écran
 
 Variables d'environnement **réservées au débogage** (sans effet si elles ne sont pas définies ; données factices, rien n'est écrit dans vos vraies notes) :
 
 | Variable | Valeurs |
 |---|---|
-| `ISLET_DEBUG_OPEN` | `home`, `timer`, `notes`, `notifications`, `agenda`, `agenda-form`, `alert`, `settings` : ouvre l'île sur cette page |
-| `ISLET_DEBUG_CLOSED` | `idle`, `media`, `timer`, `volume`, `battery`, `notification`, `done`, `reminder-green`, `reminder-yellow`, `reminder-red` : force un état fermé |
+| `ISLET_DEBUG_OPEN` | `home`, `timer`, `notes`, `notifications`, `agenda`, `agenda-form`, `alert`, `settings`, `claude`, `claude-list`, `claude-busy`, `claude-edits`, `claude-error`, `claude-empty` : ouvre l'île sur cette page |
+| `ISLET_DEBUG_CLOSED` | `idle`, `media`, `timer`, `volume`, `battery`, `notification`, `done`, `reminder-green`, `reminder-yellow`, `reminder-red`, `claude` : force un état fermé |
 | `ISLET_DEBUG_THEME` | `light` ou `dark` : force le thème |
+| `ISLET_CLAUDE_BIN`, `ISLET_CLAUDE_PROJECTS`, `ISLET_DEBUG_CLAUDE_SEND` | **démonstration seulement** (ignorées hors mode `ISLET_DEBUG_*`) : faux binaire `claude` (absolu), dossier de sessions factices, demande envoyée automatiquement |
 | `ISLET_DEBUG_LEFT` | décalage horizontal en pixels depuis la gauche (pour ne pas recouvrir une instance réelle) |
 
 Une instance de démonstration ne prend pas le nom D-Bus de l'instance réelle et coexiste avec elle ; l'agenda factice n'écrit que dans un dossier d'exécution et le planificateur de rappels est désactivé.
@@ -146,10 +159,10 @@ En mode démonstration le pointeur n'ouvre ni ne ferme plus l'île. Exemple : `I
 ## Confidentialité
 
 - **Aucune télémétrie, aucun compte, aucun service tiers.**
-- Seul accès réseau : le téléchargement **optionnel** d'une pochette quand un lecteur la publie en `https://` (voir le tableau ci-dessous).
+- Seul accès réseau d'Islet : le téléchargement **optionnel** d'une pochette quand un lecteur la publie en `https://`. L'onglet Claude n'en fait aucun : c'est le programme `claude` (votre compte) qui parle à Anthropic.
 - Les notifications ne sont **jamais écrites sur le disque**.
 - Seules écritures sur le disque : `notes.json`, `events.json` et `reminders.json` (vos notes, votre agenda, le journal des rappels) dans `$XDG_DATA_HOME/islet/`, `config.json` dans `$XDG_CONFIG_HOME/islet/` et, si vous l'activez, `~/.config/autostart/islet.desktop`.
-- Les fichiers de configuration de Plasma sont **lus** (jamais écrits) pour détecter l'épaisseur du panneau.
+- `~/.claude/projects` est **lu** (jamais écrit) pour lister les conversations ; les fichiers de configuration de Plasma sont **lus** (jamais écrits) pour détecter l'épaisseur du panneau.
 
 ## Sécurité
 
@@ -186,7 +199,7 @@ Variables utiles : `XDG_DATA_HOME`, `XDG_CONFIG_HOME` (emplacements des données
 
 ## Ce qui n'est pas porté
 
-Par rapport à l'app macOS : calendrier système (remplacé par l'agenda local ci-dessus : ni événements récurrents, ni import/export iCal, ni synchronisation, ni événements « toute la journée »), AirPods/appareils audio, étagère de fichiers, croquis, enregistrement d'écran, intégration Claude, écran verrouillé, réponse directe aux notifications, thèmes avancés (Liquid Glass, couleurs d'accent), balayage à deux doigts. Le serveur de notifications ne gère ni actions, ni icônes, ni images, ni son.
+Par rapport à l'app macOS : calendrier système (remplacé par l'agenda local ci-dessus : ni événements récurrents, ni import/export iCal, ni synchronisation, ni événements « toute la journée »), AirPods/appareils audio, étagère de fichiers, croquis, enregistrement d'écran, intégration Claude Desktop / claude.ai (l'onglet Claude utilise Claude Code ; pas d'écran d'autorisation des actions), écran verrouillé, réponse directe aux notifications, thèmes avancés (Liquid Glass, couleurs d'accent), balayage à deux doigts. Le serveur de notifications ne gère ni actions, ni icônes, ni images, ni son.
 
 ## Dépannage
 

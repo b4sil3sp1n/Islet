@@ -94,10 +94,7 @@ impl ChildGuard {
         loop {
             let polled = {
                 let mut g = self.0.lock().ok()?;
-                match g.as_mut() {
-                    None => return None,
-                    Some(c) => c.try_wait(),
-                }
+                g.as_mut()?.try_wait()
             };
             match polled {
                 Ok(Some(st)) => {

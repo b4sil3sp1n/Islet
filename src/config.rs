@@ -34,6 +34,8 @@ pub struct Settings {
     pub desktop_notify: bool,
     pub policy: Policy,
     pub limits: Limits,
+    /// Ce que Claude peut faire depuis l'île (lecture seule par défaut).
+    pub claude_mode: crate::claude_proc::Mode,
 }
 
 impl Default for Settings {
@@ -44,6 +46,7 @@ impl Default for Settings {
             desktop_notify: true,
             policy: Policy::default(),
             limits: Limits::default(),
+            claude_mode: crate::claude_proc::Mode::default(),
         }
     }
 }

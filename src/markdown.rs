@@ -66,6 +66,12 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric()
 }
 
+/// `**`code`**` : un gras ou italique qui n'est qu'un code en ligne reste du code.
+fn lone_code(s: &str) -> Option<String> {
+    let inner = s.strip_prefix('`')?.strip_suffix('`')?;
+    (!inner.is_empty() && !inner.contains('`')).then(|| inner.to_string())
+}
+
 /// Segments en ligne d'une ligne de texte.
 pub fn parse_inline(line: &str) -> Vec<Span> {
     let cs: Vec<char> = line.chars().collect();
@@ -103,7 +109,11 @@ pub fn parse_inline(line: &str) -> Vec<Span> {
                 if let Some(j) = find_close(&cs, content_start, &[c, c]) {
                     if j > content_start && cs.get(j - 1).is_some_and(|x| !x.is_whitespace()) {
                         flush(&mut buf, &mut out);
-                        out.push(Span::Bold(collect(&cs, content_start, j)));
+                        let inner = collect(&cs, content_start, j);
+                        match lone_code(&inner) {
+                            Some(c) => out.push(Span::Code(c)),
+                            None => out.push(Span::Bold(inner)),
+                        }
                         i = j + 2;
                         continue;
                     }
@@ -120,7 +130,11 @@ pub fn parse_inline(line: &str) -> Vec<Span> {
                     let after_ok = c == '*' || !cs.get(j + 1).copied().is_some_and(is_word);
                     if closes && after_ok {
                         flush(&mut buf, &mut out);
-                        out.push(Span::Italic(collect(&cs, i + 1, j)));
+                        let inner = collect(&cs, i + 1, j);
+                        match lone_code(&inner) {
+                            Some(c) => out.push(Span::Code(c)),
+                            None => out.push(Span::Italic(inner)),
+                        }
                         i = j + 1;
                         continue;
                     }
@@ -319,8 +333,20 @@ mod tests {
     }
 
     #[test]
+    fn bold_code_is_code() {
+        assert_eq!(parse_inline("**`ls`**"), vec![Span::Code("ls".into())]);
+        assert_eq!(
+            parse_inline("**`a` et `b`**"),
+            vec![Span::Bold("`a` et `b`".into())]
+        );
+    }
+
+    #[test]
     fn unclosed_markers_are_literal() {
-        assert_eq!(parse_inline("2 * 3 = 6 et **x"), vec![t("2 * 3 = 6 et **x")]);
+        assert_eq!(
+            parse_inline("2 * 3 = 6 et **x"),
+            vec![t("2 * 3 = 6 et **x")]
+        );
         assert_eq!(parse_inline("`abc"), vec![t("`abc")]);
         assert_eq!(parse_inline("snake_case_name"), vec![t("snake_case_name")]);
     }
@@ -391,7 +417,9 @@ mod tests {
     #[test]
     fn hostile_lang_is_filtered() {
         let b = parse("```<b>rust&;\"x\nz\n```");
-        assert!(matches!(&b[0], Block::Code { lang, .. } if !lang.contains('<') && !lang.contains('&')));
+        assert!(
+            matches!(&b[0], Block::Code { lang, .. } if !lang.contains('<') && !lang.contains('&'))
+        );
     }
 
     #[test]

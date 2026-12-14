@@ -27,6 +27,13 @@ pub enum Icon {
     Close,
     Plus,
     Music,
+    /// Étincelle (Claude).
+    Sparkle,
+    Stop,
+    Send,
+    Copy,
+    /// Liste de conversations.
+    List,
     /// Haut-parleur ; niveau 0 = muet, 1 à 3 = nombre d'ondes.
     Volume(u8),
     /// Batterie (pourcentage 0-100, en charge).
@@ -65,6 +72,17 @@ fn rounded_fill(cr: &Context, lw: f64) {
     cr.set_line_width(lw);
     let _ = cr.fill_preserve();
     let _ = cr.stroke();
+}
+
+/// Étoile à quatre branches concaves centrée en (cx, cy), de rayon r.
+fn star4(cr: &Context, cx: f64, cy: f64, r: f64) {
+    let k = r * 0.14;
+    cr.move_to(cx, cy - r);
+    cr.curve_to(cx + k, cy - k, cx + k, cy - k, cx + r, cy);
+    cr.curve_to(cx + k, cy + k, cx + k, cy + k, cx, cy + r);
+    cr.curve_to(cx - k, cy + k, cx - k, cy + k, cx - r, cy);
+    cr.curve_to(cx - k, cy - k, cx - k, cy - k, cx, cy - r);
+    cr.close_path();
 }
 
 fn speaker(cr: &Context) {
@@ -281,6 +299,43 @@ pub fn draw(cr: &Context, icon: Icon, w: i32, h: i32, c: &gdk::RGBA) {
             cr.line_to(0.82, 0.16);
             cr.line_to(0.82, 0.66);
             let _ = cr.stroke();
+        }
+        Icon::Sparkle => {
+            star4(cr, 0.44, 0.58, 0.36);
+            rounded_fill(cr, 0.04);
+            star4(cr, 0.78, 0.22, 0.15);
+            rounded_fill(cr, 0.03);
+        }
+        Icon::Stop => {
+            rounded_rect(cr, 0.26, 0.26, 0.48, 0.48, 0.10);
+            let _ = cr.fill();
+        }
+        Icon::Send => {
+            cr.set_line_width(0.11);
+            cr.move_to(0.50, 0.80);
+            cr.line_to(0.50, 0.24);
+            cr.move_to(0.26, 0.46);
+            cr.line_to(0.50, 0.22);
+            cr.line_to(0.74, 0.46);
+            let _ = cr.stroke();
+        }
+        Icon::Copy => {
+            cr.set_line_width(0.08);
+            rounded_rect(cr, 0.34, 0.34, 0.46, 0.50, 0.10);
+            let _ = cr.stroke();
+            cr.move_to(0.22, 0.62);
+            cr.line_to(0.22, 0.26);
+            cr.curve_to(0.22, 0.20, 0.26, 0.16, 0.32, 0.16);
+            cr.line_to(0.60, 0.16);
+            let _ = cr.stroke();
+        }
+        Icon::List => {
+            cr.set_line_width(0.09);
+            for y in [0.28, 0.50, 0.72] {
+                cr.move_to(0.24, y);
+                cr.line_to(0.76, y);
+                let _ = cr.stroke();
+            }
         }
         Icon::Volume(level) => {
             speaker(cr);

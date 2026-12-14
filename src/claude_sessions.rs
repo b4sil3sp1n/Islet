@@ -156,7 +156,11 @@ fn assistant_text(v: &Value) -> Option<String> {
             break;
         }
     }
-    if out.trim().is_empty() { None } else { Some(out) }
+    if out.trim().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 fn short_project(cwd: &Path, dir_name: &str) -> String {
@@ -180,11 +184,7 @@ fn inspect(path: &Path, dir_name: &str) -> Option<SessionInfo> {
         return None;
     }
     let (file, len) = open_regular(path).ok()?;
-    let modified = file
-        .metadata()
-        .ok()
-        .map(|m| m.mtime())
-        .unwrap_or_default();
+    let modified = file.metadata().ok().map(|m| m.mtime()).unwrap_or_default();
     let mut cwd: Option<PathBuf> = None;
     let mut prompt: Option<String> = None;
     {
@@ -247,11 +247,10 @@ fn inspect(path: &Path, dir_name: &str) -> Option<SessionInfo> {
             .map(|p| crate::sanitize::clean_text(p, TITLE_CHARS))
             .filter(|t| !t.is_empty())
     })?;
-    let project = cwd
-        .as_deref()
-        .map_or_else(|| short_project(Path::new(""), dir_name), |c| {
-            short_project(c, dir_name)
-        });
+    let project = cwd.as_deref().map_or_else(
+        || short_project(Path::new(""), dir_name),
+        |c| short_project(c, dir_name),
+    );
     Some(SessionInfo {
         id,
         title,
@@ -584,7 +583,9 @@ mod tests {
         let mut lines = Vec::new();
         for i in 0..500 {
             lines.push(user(&format!("q{i}"), "/x"));
-            lines.push(asst(serde_json::json!([{"type":"text","text":format!("a{i}")}])));
+            lines.push(asst(
+                serde_json::json!([{"type":"text","text":format!("a{i}")}]),
+            ));
         }
         let p = write(t.path(), "-h", A, &lines);
         let h = load_history(&p);
@@ -600,7 +601,11 @@ mod tests {
         let p = write(t.path(), "-big", B, &lines);
         assert!(fs::metadata(&p).unwrap().len() > HISTORY_BYTES);
         let h = load_history(&p);
-        assert!(!h.is_empty() && h.iter().all(|m| m.text.chars().count() <= HISTORY_MSG_CHARS));
+        assert!(
+            !h.is_empty()
+                && h.iter()
+                    .all(|m| m.text.chars().count() <= HISTORY_MSG_CHARS)
+        );
     }
 
     #[test]
@@ -625,7 +630,10 @@ mod tests {
         assert_eq!(ago(1_000_000, 1_000_000 - 100_000), "hier");
         assert_eq!(ago(10_000_000, 10_000_000 - 86_400 * 5), "il y a 5 j");
         assert_eq!(ago(10_000_000, 10_000_000 - 86_400 * 30), "il y a 4 sem");
-        assert_eq!(ago(100_000_000, 100_000_000 - 86_400 * 200), "il y a 6 mois");
+        assert_eq!(
+            ago(100_000_000, 100_000_000 - 86_400 * 200),
+            "il y a 6 mois"
+        );
         assert_eq!(ago(i64::MAX, i64::MIN), "il y a longtemps");
         assert_eq!(ago(i64::MIN, i64::MAX), "à l'instant");
     }

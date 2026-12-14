@@ -1,6 +1,7 @@
 //! Interface GTK4 : île fermée (compacte) et ouverte, animations, pages.
 
 mod agenda;
+mod claude;
 
 use crate::agenda::Level;
 use crate::autostart;
@@ -26,6 +27,7 @@ const OPEN_W: f64 = 620.0;
 fn open_body_h(page: &str, alerts: usize) -> f64 {
     match page {
         "agenda" => 332.0,
+        "claude" => 396.0,
         "settings" => 350.0,
         "alert" => 100.0 + 106.0 * alerts.clamp(1, 2) as f64,
         _ => 236.0,
@@ -49,6 +51,8 @@ enum Flash {
     TimerDone,
     /// Rappel d'agenda : niveau (couleur) et texte de la pilule.
     Reminder(Level, String),
+    /// Une réponse de Claude vient de se terminer (île fermée).
+    Claude(String),
 }
 
 /// Contenu de la zone droite de la pilule fermée.
@@ -103,6 +107,7 @@ struct State {
     overrides: crate::config::Overrides,
     detected: Option<crate::config::PanelInfo>,
     ag: agenda::AgendaState,
+    cl: claude::ClaudeState,
     /// Le pointeur est sur l'île.
     inside: bool,
     /// Page affichée dans l'île ouverte (nom de la pile).
@@ -147,6 +152,7 @@ struct Widgets {
     notes_count: gtk4::Label,
     notes_msg: gtk4::Label,
     ag: agenda::AgendaWidgets,
+    cl: claude::ClaudeWidgets,
     notif_list: gtk4::Box,
     notif_count: gtk4::Label,
     notif_status: gtk4::Label,
@@ -474,6 +480,7 @@ impl App {
             "timer" => "timer",
             "notes" => "notes",
             "agenda" => "agenda",
+            "claude" => "claude",
             "alert" => "alert",
             "settings" => "settings",
             _ => "media",
@@ -484,6 +491,9 @@ impl App {
         }
         if name == "alert" {
             self.rebuild_alerts();
+        }
+        if name == "claude" {
+            self.claude_page_shown();
         }
         self.apply_geometry();
         self.refresh();
@@ -557,6 +567,7 @@ impl App {
                     },
                     false,
                 ),
+                Some(Flash::Claude(s)) => (Some(Icon::Sparkle), s.clone(), None, "claude", false),
                 Some(Flash::TimerDone) => (
                     Some(Icon::Timer),
                     "Terminé".into(),
@@ -607,6 +618,7 @@ impl App {
         for t in [
             "timer",
             "notif",
+            "claude",
             "battery",
             "alert",
             "volume",
@@ -1318,6 +1330,7 @@ impl App {
                 "battery" => Some(Flash::Plug),
                 "notification" => Some(Flash::Notification("Léa : on se retrouve ?".into())),
                 "done" => Some(Flash::TimerDone),
+                "claude" => Some(Flash::Claude("Claude a répondu".into())),
                 _ => None,
             };
             if let Some(f) = f {
@@ -1331,10 +1344,14 @@ impl App {
                 "notifications" => "notifs",
                 "settings" => "settings",
                 "agenda" | "agenda-form" => "agenda",
+                t if t.starts_with("claude") => "claude",
                 "alert" => "alert",
                 _ => "media",
             };
             self.show_page(page);
+            if tab.starts_with("claude") {
+                self.demo_claude(tab);
+            }
             if tab == "agenda-form" {
                 let first = self
                     .st
@@ -1593,6 +1610,7 @@ fn header_tab(icon: Icon, name: &'static str) -> (gtk4::Button, &'static str) {
         "timer" => "Minuteur",
         "notes" => "Notes",
         "agenda" => "Agenda",
+        "claude" => "Claude",
         _ => "Réglages",
     }));
     (b, name)
@@ -1775,6 +1793,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     let (t_timer, n_timer) = header_tab(Icon::Timer, "timer");
     let (t_notes, n_notes) = header_tab(Icon::Note, "notes");
     let (t_agenda, n_agenda) = header_tab(Icon::Calendar, "agenda");
+    let (t_claude, n_claude) = header_tab(Icon::Sparkle, "claude");
     let badge = gtk4::Label::new(None);
     badge.add_css_class("badge");
     badge.set_valign(gtk4::Align::Center);
@@ -1785,6 +1804,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     tabs_box.append(&t_timer);
     tabs_box.append(&t_notes);
     tabs_box.append(&t_agenda);
+    tabs_box.append(&t_claude);
     let battery_label = label("", &["battery-text"]);
     battery_label.set_visible(false);
     let battery_icon = IconView::new(Icon::Battery(100, false), 28, 16);
@@ -2013,6 +2033,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     );
     mode.set_wrap(true);
     let ag_widgets = agenda::build_widgets(&settings, detected);
+    let cl_widgets = claude::build_widgets(settings.claude_mode);
     let sgroup = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     sgroup.add_css_class("card");
     sgroup.append(&label("Général", &["card-app"]));
@@ -2030,6 +2051,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     sbody.append(&sgroup);
     sbody.append(&ag_widgets.settings.panel_card);
     sbody.append(&ag_widgets.settings.reminder_card);
+    sbody.append(&cl_widgets.settings_card);
     sbody.set_margin_end(6);
     let sscroll = gtk4::ScrolledWindow::new();
     sscroll.set_child(Some(&sbody));
@@ -2040,6 +2062,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     set_page.append(&sscroll);
     set_page.set_margin_bottom(14);
     pages.add_named(&set_page, Some("settings"));
+    pages.add_named(&cl_widgets.root, Some("claude"));
     ag_widgets.root.set_margin_bottom(14);
     pages.add_named(&ag_widgets.root, Some("agenda"));
     ag_widgets.alert_page.set_margin_bottom(14);
@@ -2104,6 +2127,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         }
     };
 
+    let (cl_tx, cl_rx) = async_channel::bounded::<(u64, crate::claude_proc::Event)>(256);
     let (tx, rx) = async_channel::bounded::<Event>(256);
     let handle = backend::spawn(tx);
     {
@@ -2118,6 +2142,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         (n_timer, t_timer),
         (n_notes, t_notes),
         (n_agenda, t_agenda),
+        (n_claude, t_claude),
         ("settings", gear.clone()),
     ];
     let w = Widgets {
@@ -2158,6 +2183,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         notes_count,
         notes_msg,
         ag: ag_widgets,
+        cl: cl_widgets,
         notif_list,
         notif_count,
         notif_status,
@@ -2196,6 +2222,7 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
             overrides,
             detected,
             ag: agenda::AgendaState::new(agenda_store, ledger, agenda_msg),
+            cl: claude::ClaudeState::new(cl_tx),
             inside: false,
             page: "media",
         }),
@@ -2211,6 +2238,12 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
     app.rebuild_agenda();
     app.rebuild_alerts();
     app.connect_agenda();
+    app.connect_claude();
+    {
+        // Le process quitte sans détruire les threads : tuer `claude` ici.
+        let g = app.st.borrow().cl.runner.guard();
+        application.connect_shutdown(move |_| g.kill());
+    }
     app.refresh();
     {
         // La région d'entrée n'existe qu'une fois la surface créée.
@@ -2238,6 +2271,14 @@ pub fn build(application: &gtk4::Application, overrides: crate::config::Override
         glib::spawn_future_local(async move {
             while let Ok(ev) = rx.recv().await {
                 a.on_event(ev);
+            }
+        });
+    }
+    {
+        let a = Rc::clone(&app);
+        glib::spawn_future_local(async move {
+            while let Ok((g, ev)) = cl_rx.recv().await {
+                a.on_claude_event(g, ev);
             }
         });
     }

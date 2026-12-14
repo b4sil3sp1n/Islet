@@ -26,7 +26,10 @@ pub enum StreamEvent {
     ToolStart(String),
     /// Message d'assistant complet : n'est utilisé que si aucun flux partiel
     /// n'a été reçu pour ce message (`msg_id`).
-    AssistantText { msg_id: Option<String>, text: String },
+    AssistantText {
+        msg_id: Option<String>,
+        text: String,
+    },
     /// Fin de la requête.
     Result {
         is_error: bool,
@@ -129,7 +132,14 @@ pub fn parse_line(line: &str) -> StreamEvent {
                 .map_or(0, Vec::len);
             StreamEvent::Result {
                 is_error,
-                text: scrub(text, if is_error { MAX_ERR_CHARS } else { MAX_CHUNK_CHARS }),
+                text: scrub(
+                    text,
+                    if is_error {
+                        MAX_ERR_CHARS
+                    } else {
+                        MAX_CHUNK_CHARS
+                    },
+                ),
                 session_id: session_of(&v),
                 denials,
             }
@@ -382,7 +392,11 @@ mod tests {
         // Imbrication profonde : serde_json refuse au-delà de 128 niveaux.
         let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
         assert_eq!(parse_line(&deep), StreamEvent::Other);
-        let deep = format!(r#"{{"type":"result","x":{}{}}}"#, "[".repeat(5000), "]".repeat(5000));
+        let deep = format!(
+            r#"{{"type":"result","x":{}{}}}"#,
+            "[".repeat(5000),
+            "]".repeat(5000)
+        );
         assert_eq!(parse_line(&deep), StreamEvent::Other);
     }
 
@@ -430,10 +444,7 @@ mod tests {
             Some(Line::Text(t)) => assert!(t.starts_with("ab") && t.ends_with("cd")),
             o => panic!("{o:?}"),
         }
-        let mut r = std::io::BufReader::with_capacity(
-            3,
-            Cursor::new(b"0123456789\nok\n".to_vec()),
-        );
+        let mut r = std::io::BufReader::with_capacity(3, Cursor::new(b"0123456789\nok\n".to_vec()));
         assert_eq!(read_bounded_line(&mut r, 5).unwrap(), Some(Line::TooLong));
         assert_eq!(
             read_bounded_line(&mut r, 5).unwrap(),

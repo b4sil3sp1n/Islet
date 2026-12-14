@@ -1295,7 +1295,7 @@ impl App {
 
     // --------------------------------------------------------- réglages
 
-    fn save_settings(self: &Rc<Self>) {
+    pub(super) fn save_settings(self: &Rc<Self>) {
         let (s, dir) = {
             let st = self.st.borrow();
             (st.settings.clone(), config::default_dir())

@@ -231,9 +231,7 @@ pub enum Event {
     Session(String),
     Delta(String),
     Tool(String),
-    Finished {
-        denials: usize,
-    },
+    Finished { denials: usize },
     Failed(String),
 }
 
@@ -476,8 +474,7 @@ fn run_io(
                     std::thread::sleep(Duration::from_millis(50));
                     let now = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let idle = now.saturating_sub(la.load(Ordering::SeqCst));
-                    if start.elapsed() > limits.total
-                        || u128::from(idle) > limits.idle.as_millis()
+                    if start.elapsed() > limits.total || u128::from(idle) > limits.idle.as_millis()
                     {
                         to.store(true, Ordering::SeqCst);
                         guard.kill();
@@ -503,32 +500,29 @@ fn run_io(
             });
         }
         let mut r = std::io::BufReader::new(stdout);
-        'read: loop {
-            match claude_proto::read_bounded_line(&mut r, claude_proto::MAX_LINE_BYTES) {
-                Ok(Some(line)) => {
-                    last_activity.store(
-                        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        Ordering::SeqCst,
-                    );
-                    let Line::Text(l) = line else { continue };
-                    for ev in state.feed(claude_proto::parse_line(&l)) {
-                        match ev {
-                            Event::Failed(_) | Event::Finished { .. } => terminal = Some(ev),
-                            other => {
-                                if tx.send_blocking((gen_id, other)).is_err() {
-                                    aborted = true;
-                                    break 'read;
-                                }
-                            }
+        'read: while let Ok(Some(line)) =
+            claude_proto::read_bounded_line(&mut r, claude_proto::MAX_LINE_BYTES)
+        {
+            last_activity.store(
+                u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+                Ordering::SeqCst,
+            );
+            let Line::Text(l) = line else { continue };
+            for ev in state.feed(claude_proto::parse_line(&l)) {
+                match ev {
+                    Event::Failed(_) | Event::Finished { .. } => terminal = Some(ev),
+                    other => {
+                        if tx.send_blocking((gen_id, other)).is_err() {
+                            aborted = true;
+                            break 'read;
                         }
                     }
-                    if state.truncated || state.got_result {
-                        // Réponse trop grosse : on arrête le processus ;
-                        // sinon la requête est terminée, on n'attend plus.
-                        break;
-                    }
                 }
-                Ok(None) | Err(_) => break,
+            }
+            if state.truncated || state.got_result {
+                // Réponse trop grosse : on arrête le processus ;
+                // sinon la requête est terminée, on n'attend plus.
+                break;
             }
         }
         if state.truncated || aborted {
@@ -610,14 +604,20 @@ mod tests {
     #[test]
     fn args_edits_mode_never_has_bash_or_bypass() {
         let a = strs(&build_args(&req(Mode::Edits, Path::new("/x"))));
-        assert!(a.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
+        assert!(
+            a.windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"])
+        );
         let tools = a
             .windows(2)
             .find(|w| w[0] == "--tools")
             .map(|w| w[1].clone())
             .unwrap();
         assert!(tools.contains("Edit") && !tools.contains("Bash") && !tools.contains("Web"));
-        assert!(!a.iter().any(|x| x.contains("dangerously") || x == "bypassPermissions"));
+        assert!(
+            !a.iter()
+                .any(|x| x.contains("dangerously") || x == "bypassPermissions")
+        );
     }
 
     #[test]
@@ -626,9 +626,18 @@ mod tests {
         r.resume = Some(SID.to_ascii_uppercase());
         let a = strs(&build_args(&r));
         assert!(a.windows(2).any(|w| w == ["--resume", SID]));
-        for bad in ["--help", "-x", "../x", "", "9070fb74-0ab5-49ee-bec4-f14900b5ba64 --x"] {
+        for bad in [
+            "--help",
+            "-x",
+            "../x",
+            "",
+            "9070fb74-0ab5-49ee-bec4-f14900b5ba64 --x",
+        ] {
             r.resume = Some(bad.into());
-            assert!(!strs(&build_args(&r)).contains(&"--resume".to_string()), "{bad}");
+            assert!(
+                !strs(&build_args(&r)).contains(&"--resume".to_string()),
+                "{bad}"
+            );
         }
     }
 
@@ -697,7 +706,8 @@ mod tests {
                 .mode(mode)
                 .open(&p)
                 .unwrap();
-            f.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+            f.set_permissions(std::fs::Permissions::from_mode(mode))
+                .unwrap();
             p
         };
         let good = exe("good", 0o755);
@@ -777,7 +787,10 @@ mod tests {
     #[test]
     fn stream_without_partials_uses_full_messages_and_result_fallback() {
         let asst = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Salut"}]}}"#;
-        let (ev, _) = run_state(&[asst, r#"{"type":"result","subtype":"success","result":"Salut"}"#]);
+        let (ev, _) = run_state(&[
+            asst,
+            r#"{"type":"result","subtype":"success","result":"Salut"}"#,
+        ]);
         assert_eq!(
             ev,
             vec![Event::Delta("Salut".into()), Event::Finished { denials: 0 }]
@@ -791,7 +804,9 @@ mod tests {
 
     #[test]
     fn stream_error_result() {
-        let (ev, _) = run_state(&[r#"{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}"#]);
+        let (ev, _) = run_state(&[
+            r#"{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}"#,
+        ]);
         assert_eq!(
             ev,
             vec![Event::Failed("Not logged in · Please run /login".into())]
@@ -828,7 +843,8 @@ mod tests {
                 .mode(0o755)
                 .open(&p)
                 .unwrap();
-            f.write_all(format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+            f.write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+                .unwrap();
             f.sync_all().unwrap();
         }
         p
@@ -892,7 +908,10 @@ echo '{{"type":"result","subtype":"success","result":"Bonjour **toi**","session_
             ]
         );
         assert!(!runner.is_busy());
-        assert_eq!(std::fs::read_to_string(cwd.join("stdin.txt")).unwrap(), "bonjour");
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("stdin.txt")).unwrap(),
+            "bonjour"
+        );
         let args = std::fs::read_to_string(cwd.join("args.txt")).unwrap();
         assert!(args.contains("--permission-mode\nplan\n"));
         assert!(!args.contains("bonjour"));
@@ -1033,8 +1052,17 @@ echo '{"type":"result","subtype":"success","result":"fin"}'"#;
 
     #[test]
     fn mode_serde_falls_back_to_read_only() {
-        assert_eq!(serde_json::from_str::<Mode>("\"edits\"").unwrap(), Mode::Edits);
-        assert_eq!(serde_json::from_str::<Mode>("\"read_only\"").unwrap(), Mode::ReadOnly);
-        assert_eq!(serde_json::from_str::<Mode>("\"bypass\"").unwrap(), Mode::ReadOnly);
+        assert_eq!(
+            serde_json::from_str::<Mode>("\"edits\"").unwrap(),
+            Mode::Edits
+        );
+        assert_eq!(
+            serde_json::from_str::<Mode>("\"read_only\"").unwrap(),
+            Mode::ReadOnly
+        );
+        assert_eq!(
+            serde_json::from_str::<Mode>("\"bypass\"").unwrap(),
+            Mode::ReadOnly
+        );
     }
 }

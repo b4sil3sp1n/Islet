@@ -58,6 +58,8 @@ window.islet { background: transparent; }
 .closed.tone-battery { color: #34d27b; }
 .closed.tone-alert { color: #ff453a; }
 .closed.tone-volume { color: #f5f5f7; }
+.closed.tone-claude { color: #e08a6a; }
+.island.light .closed.tone-claude { color: #b4532f; }
 .island.light .closed.tone-volume { color: #1c1c1e; }
 .idle-dot { background: alpha(#fff, 0.20); border-radius: 99px; min-width: 4px; min-height: 4px; }
 .island.light .idle-dot { background: alpha(#000, 0.22); }
@@ -256,3 +258,30 @@ flowboxchild { padding: 0; background: none; outline: none; }
 }
 .island button.stepper-btn:hover { background-color: alpha(currentColor, 0.22); }
 .stepper-val { font-weight: 600; font-size: 13px; font-feature-settings: "tnum"; }
+
+/* ---- Claude ---- */
+.claude-spark { color: #e08a6a; }
+.island.light .claude-spark { color: #b4532f; }
+.island button.tab.unread { color: #e08a6a; }
+.island button.chip {
+  min-height: 22px; padding: 0 10px; border-radius: 99px; font-weight: 600; font-size: 11px;
+  background-color: alpha(currentColor, 0.10); color: alpha(currentColor, 0.7);
+}
+.island button.chip:hover { background-color: alpha(currentColor, 0.18); }
+.island button.chip.warn { background-color: alpha(#ff9f2e, 0.20); color: #ff9f2e; }
+.island.light button.chip.warn { color: #a85d00; }
+.island button.round-sm { min-width: 32px; min-height: 32px; border-radius: 99px; color: alpha(currentColor, 0.8); }
+.island button.round-sm:hover { background-color: alpha(currentColor, 0.12); }
+.island button.round-sm.on { background-color: alpha(currentColor, 0.18); color: currentColor; }
+.claude-user { background: alpha(currentColor, 0.15); border-radius: 16px 16px 5px 16px; padding: 8px 13px; }
+.claude-asst { background: alpha(currentColor, 0.07); border-radius: 16px 16px 16px 5px; padding: 9px 13px 6px 13px; }
+.claude-err { background: alpha(#ff453a, 0.14); color: #ff6a60; border-radius: 14px; padding: 8px 13px; }
+.island.light .claude-err { color: #d92d20; }
+.claude-code { background: alpha(currentColor, 0.09); border-radius: 10px; padding: 5px 10px 7px 10px; }
+.claude-code-text { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 12px; }
+.island button.sess {
+  background-color: alpha(currentColor, 0.075); border-radius: 14px; padding: 8px 14px;
+}
+.island button.sess:hover { background-color: alpha(currentColor, 0.14); }
+.island button.sess.on { background-color: alpha(#e08a6a, 0.22); }
+.sess-title { font-weight: 700; font-size: 14px; }
