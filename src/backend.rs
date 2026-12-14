@@ -1,0 +1,410 @@
+//! Thread d'arrière-plan : MPRIS, UPower, volume (`wpctl`), serveur de
+//! notifications et chargement des pochettes. Parle à l'UI par canaux.
+
+use crate::battery::Battery;
+use crate::notifications::{self, Notif};
+use crate::sanitize::{ArtSource, MAX_TITLE_CHARS, clean_text, parse_art_url};
+use crate::volume::{self, VolumeState};
+use async_channel::Sender;
+use std::collections::HashMap;
+use std::io::Read;
+use std::process::{Command as Proc, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use zbus::blocking::Connection;
+use zbus::fdo::RequestNameFlags;
+use zbus::zvariant::{OwnedValue, Value};
+
+const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
+const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
+const MAX_PLAYERS: usize = 16;
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub bus_name: String,
+    pub title: String,
+    pub artist: String,
+    pub art_url: Option<String>,
+    pub playing: bool,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Media(Option<MediaInfo>),
+    Volume(VolumeState),
+    Battery(Option<Battery>),
+    Notification(Notif),
+    NotificationClosed(u32),
+    NotificationServer(bool),
+    Art { key: String, bytes: Vec<u8> },
+}
+
+#[derive(Debug)]
+pub enum Command {
+    PlayPause,
+    Next,
+    Previous,
+    SetVolume(u8),
+    ToggleMute,
+    DesktopNotify { summary: String, body: String },
+}
+
+pub struct Handle {
+    pub commands: mpsc::Sender<Command>,
+    pub art: mpsc::Sender<(String, ArtSource)>,
+}
+
+impl Handle {
+    pub fn send(&self, c: Command) {
+        let _ = self.commands.send(c);
+    }
+}
+
+/// Exécute `wpctl` (argv fixe, pas de shell) avec un délai maximal.
+fn run_wpctl<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<String> {
+    let mut child = Proc::new("wpctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => break,
+            Ok(Some(_)) | Err(_) => return None,
+            Ok(None) if start.elapsed() > CALL_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+        }
+    }
+    let mut out = String::new();
+    child
+        .stdout
+        .take()?
+        .take(512)
+        .read_to_string(&mut out)
+        .ok()?;
+    Some(out)
+}
+
+fn poll_volume() -> Option<VolumeState> {
+    volume::parse_wpctl(&run_wpctl(&volume::get_volume_args())?)
+}
+
+fn get_all(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+) -> Option<HashMap<String, OwnedValue>> {
+    let msg = conn
+        .call_method(
+            Some(dest),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &(iface,),
+        )
+        .ok()?;
+    msg.body().deserialize().ok()
+}
+
+fn str_of(v: &OwnedValue) -> Option<String> {
+    <&str>::try_from(&**v).ok().map(str::to_owned)
+}
+
+fn read_player(conn: &Connection, bus_name: &str) -> Option<MediaInfo> {
+    let props = get_all(conn, bus_name, MPRIS_PATH, PLAYER_IFACE)?;
+    let playing = props
+        .get("PlaybackStatus")
+        .and_then(str_of)
+        .is_some_and(|s| s == "Playing");
+    let md: HashMap<String, OwnedValue> = props
+        .get("Metadata")
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or_default();
+    let title = md
+        .get("xesam:title")
+        .and_then(str_of)
+        .map(|s| clean_text(&s, MAX_TITLE_CHARS))
+        .unwrap_or_default();
+    let artist = md
+        .get("xesam:artist")
+        .and_then(|v| Value::try_clone(v).ok())
+        .and_then(|v| Vec::<String>::try_from(v).ok())
+        .map(|a| {
+            clean_text(
+                &a.into_iter().take(3).collect::<Vec<_>>().join(", "),
+                MAX_TITLE_CHARS,
+            )
+        })
+        .unwrap_or_default();
+    // L'URL est validée ici ; l'UI ne reçoit que des URLs déjà acceptables.
+    let art_url = md
+        .get("mpris:artUrl")
+        .and_then(str_of)
+        .filter(|u| parse_art_url(u).is_some());
+    Some(MediaInfo {
+        bus_name: bus_name.to_string(),
+        title,
+        artist,
+        art_url,
+        playing,
+    })
+}
+
+fn poll_media(conn: &Connection) -> Option<MediaInfo> {
+    let dbus = zbus::blocking::fdo::DBusProxy::new(conn).ok()?;
+    let names = dbus.list_names().ok()?;
+    let mut best: Option<MediaInfo> = None;
+    for n in names
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| n.starts_with(MPRIS_PREFIX))
+        .take(MAX_PLAYERS)
+    {
+        if let Some(info) = read_player(conn, n) {
+            if info.playing {
+                return Some(info);
+            }
+            if best.is_none() && !info.title.is_empty() {
+                best = Some(info);
+            }
+        }
+    }
+    best
+}
+
+fn poll_battery(conn: &Connection) -> Option<Battery> {
+    let props = get_all(
+        conn,
+        "org.freedesktop.UPower",
+        "/org/freedesktop/UPower/devices/DisplayDevice",
+        "org.freedesktop.UPower.Device",
+    )?;
+    let present = props
+        .get("IsPresent")
+        .and_then(|v| bool::try_from(&**v).ok())
+        .unwrap_or(false);
+    if !present {
+        return None;
+    }
+    let pct = props
+        .get("Percentage")
+        .and_then(|v| f64::try_from(&**v).ok())?;
+    let state = props.get("State").and_then(|v| u32::try_from(&**v).ok())?;
+    Battery::from_raw(pct, state)
+}
+
+fn player_call(conn: &Connection, bus_name: &str, method: &str) {
+    if !bus_name.starts_with(MPRIS_PREFIX) {
+        return;
+    }
+    let _ = conn.call_method(Some(bus_name), MPRIS_PATH, Some(PLAYER_IFACE), method, &());
+}
+
+fn desktop_notify(conn: &Connection, summary: &str, body: &str) {
+    let hints: HashMap<&str, Value<'_>> = HashMap::new();
+    let actions: Vec<&str> = Vec::new();
+    let _ = conn.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Islet",
+            0u32,
+            "alarm-symbolic",
+            summary,
+            body,
+            actions,
+            hints,
+            8000i32,
+        ),
+    );
+}
+
+/// Serveur `org.freedesktop.Notifications` minimal : texte seul, pas d'actions,
+/// pas d'icônes ni d'images, pas de sons.
+struct NotificationServer {
+    tx: Sender<Event>,
+    next_id: AtomicU32,
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl NotificationServer {
+    fn get_capabilities(&self) -> Vec<String> {
+        vec!["body".to_string()]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app_name: String,
+        replaces_id: u32,
+        _app_icon: String,
+        summary: String,
+        body: String,
+        _actions: Vec<String>,
+        _hints: HashMap<String, OwnedValue>,
+        _expire_timeout: i32,
+    ) -> u32 {
+        let id = if replaces_id != 0 {
+            replaces_id
+        } else {
+            // Jamais 0 (réservé par la spec).
+            let n = self.next_id.fetch_add(1, Ordering::Relaxed);
+            if n == 0 {
+                self.next_id.fetch_add(1, Ordering::Relaxed)
+            } else {
+                n
+            }
+        };
+        let notif = notifications::build(id, &app_name, &summary, &body);
+        // Canal borné : en cas de saturation, la notification est abandonnée.
+        let _ = self.tx.try_send(Event::Notification(notif));
+        id
+    }
+
+    fn close_notification(&self, id: u32) {
+        let _ = self.tx.try_send(Event::NotificationClosed(id));
+    }
+
+    fn get_server_information(&self) -> (String, String, String, String) {
+        (
+            "Islet".to_string(),
+            "islet-linux".to_string(),
+            env!("CARGO_PKG_VERSION").to_string(),
+            "1.2".to_string(),
+        )
+    }
+}
+
+fn start_notification_server(conn: &Connection, tx: &Sender<Event>) -> bool {
+    let srv = NotificationServer {
+        tx: tx.clone(),
+        next_id: AtomicU32::new(1),
+    };
+    if conn
+        .object_server()
+        .at("/org/freedesktop/Notifications", srv)
+        .is_err()
+    {
+        return false;
+    }
+    // DoNotQueue + pas de remplacement : on ne vole jamais le nom d'un démon existant.
+    matches!(
+        conn.request_name_with_flags(
+            "org.freedesktop.Notifications",
+            RequestNameFlags::DoNotQueue.into()
+        ),
+        Ok(zbus::fdo::RequestNameReply::PrimaryOwner)
+    )
+}
+
+fn run(tx: &Sender<Event>, rx: &mpsc::Receiver<Command>) {
+    let conn = zbus::blocking::connection::Builder::session()
+        .and_then(|b| b.method_timeout(CALL_TIMEOUT).build())
+        .ok();
+    if let Some(c) = &conn {
+        let ok = start_notification_server(c, tx);
+        let _ = tx.try_send(Event::NotificationServer(ok));
+    }
+    let mut last_media: Option<Option<MediaInfo>> = None;
+    let mut last_vol: Option<VolumeState> = None;
+    let mut last_bat: Option<Option<Battery>> = None;
+    let mut tick = 0u32;
+    let mut current_player = String::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(cmd) => match cmd {
+                Command::SetVolume(p) => {
+                    let _ = run_wpctl(&volume::set_volume_args(p));
+                }
+                Command::ToggleMute => {
+                    let _ = run_wpctl(&volume::toggle_mute_args());
+                }
+                Command::PlayPause | Command::Next | Command::Previous => {
+                    if let Some(c) = &conn {
+                        let m = match cmd {
+                            Command::PlayPause => "PlayPause",
+                            Command::Next => "Next",
+                            _ => "Previous",
+                        };
+                        player_call(c, &current_player, m);
+                    }
+                }
+                Command::DesktopNotify { summary, body } => {
+                    if let Some(c) = &conn {
+                        desktop_notify(c, &summary, &body);
+                    }
+                }
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if let Some(c) = &conn {
+            let media = poll_media(c);
+            current_player = media
+                .as_ref()
+                .map(|m| m.bus_name.clone())
+                .unwrap_or_default();
+            if last_media.as_ref() != Some(&media)
+                && tx.try_send(Event::Media(media.clone())).is_ok()
+            {
+                last_media = Some(media);
+            }
+            if tick % 5 == 0 {
+                let bat = poll_battery(c);
+                if last_bat.as_ref() != Some(&bat) && tx.try_send(Event::Battery(bat)).is_ok() {
+                    last_bat = Some(bat);
+                }
+            }
+        }
+        if let Some(v) = poll_volume()
+            && last_vol != Some(v)
+            && tx.try_send(Event::Volume(v)).is_ok()
+        {
+            last_vol = Some(v);
+        }
+        tick = tick.wrapping_add(1);
+    }
+}
+
+fn art_worker(tx: Sender<Event>, rx: mpsc::Receiver<(String, ArtSource)>) {
+    while let Ok(mut job) = rx.recv() {
+        // Seule la dernière demande compte.
+        while let Ok(newer) = rx.try_recv() {
+            job = newer;
+        }
+        if let Some(bytes) = crate::art::load(&job.1) {
+            let _ = tx.try_send(Event::Art { key: job.0, bytes });
+        }
+    }
+}
+
+/// Démarre les threads d'arrière-plan.
+pub fn spawn(tx: Sender<Event>) -> Handle {
+    let (ctx, crx) = mpsc::channel();
+    let (atx, arx) = mpsc::channel();
+    let t1 = tx.clone();
+    let _ = std::thread::Builder::new()
+        .name("islet-backend".into())
+        .spawn(move || run(&t1, &crx));
+    let _ = std::thread::Builder::new()
+        .name("islet-art".into())
+        .spawn(move || art_worker(tx, arx));
+    Handle {
+        commands: ctx,
+        art: atx,
+    }
+}
