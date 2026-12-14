@@ -22,6 +22,11 @@ use std::time::Duration;
 
 /// Période du planificateur de rappels (l'horloge murale est relue à chaque tour).
 pub const TICK_SECS: u32 = 10;
+/// Alertes actives au plus (un agenda hostile de 500 événements rouges ne doit
+/// ni saturer l'interface ni inonder le serveur de notifications).
+const MAX_ALERTS: usize = 30;
+/// Rappels présentés (île + notification de bureau) au plus par tour.
+const MAX_PRESENT_PER_TICK: usize = 6;
 
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
@@ -1219,7 +1224,9 @@ impl App {
                 c |= ledger.prune(wall);
                 changed = c;
                 for r in &plan.deliver {
-                    st.ag.alerts.push(Alert::new(r, boot));
+                    if st.ag.alerts.len() < MAX_ALERTS {
+                        st.ag.alerts.push(Alert::new(r, boot));
+                    }
                     to_present.push((r.level, r.title.clone(), r.start, false));
                 }
                 if changed && let Err(e) = ledger.save() {
@@ -1237,6 +1244,7 @@ impl App {
                 st.ag.msg = e;
             }
         }
+        to_present.truncate(MAX_PRESENT_PER_TICK);
         for (level, title, start, repeat) in to_present {
             self.present(level, &title, start, repeat);
         }

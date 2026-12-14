@@ -253,17 +253,17 @@ pub fn fmt_leads(v: &[u32]) -> String {
 /// « dans 10 min », « dans 1 h 05 », « maintenant », « commencé il y a 3 min ».
 pub fn until_text(start: i64, now: i64) -> String {
     let d = start.saturating_sub(now);
-    if d.abs() < 60 {
+    if d.saturating_abs() < 60 {
         return "maintenant".into();
     }
     if d < 0 {
-        return format!("commencé il y a {}", span_text(-d));
+        return format!("commencé il y a {}", span_text(d.saturating_neg()));
     }
     format!("dans {}", span_text(d))
 }
 
 fn span_text(secs: i64) -> String {
-    let mins = (secs + 59) / 60;
+    let mins = secs.saturating_add(59) / 60;
     if mins < 60 {
         format!("{mins} min")
     } else if mins < 24 * 60 {
@@ -400,8 +400,9 @@ impl Ledger {
     /// servent plus ni d'anti-doublon ni de compteur).
     pub fn prune(&mut self, now: i64) -> bool {
         let before = self.fired.len();
-        self.fired
-            .retain(|f| !(f.at < now - RETENTION_SECS && f.start < now - 86_400));
+        self.fired.retain(|f| {
+            !(f.at < now.saturating_sub(RETENTION_SECS) && f.start < now.saturating_sub(86_400))
+        });
         self.fired.len() != before
     }
 
@@ -530,11 +531,9 @@ pub fn plan(
 
 /// Fenêtres `[jour local)` et `[semaine locale)` contenant `now`.
 fn windows(now: i64, tz: &TimeZone) -> ((i64, i64), (i64, i64)) {
-    let fallback_day = (
-        now - now.rem_euclid(86_400),
-        now - now.rem_euclid(86_400) + 86_400,
-    );
-    let fallback_week = (fallback_day.0 - 6 * 86_400, fallback_day.1);
+    let day0 = now.saturating_sub(now.rem_euclid(86_400));
+    let fallback_day = (day0, day0.saturating_add(86_400));
+    let fallback_week = (fallback_day.0.saturating_sub(6 * 86_400), fallback_day.1);
     let Some(date) = calendar::date_of(now, tz) else {
         return (fallback_day, fallback_week);
     };
@@ -675,7 +674,7 @@ impl ClockWatch {
         let boot_delta = i64::try_from(boot.saturating_sub(b0).as_secs()).unwrap_or(i64::MAX);
         let wall_delta = wall.saturating_sub(w0);
         let skew = wall_delta.saturating_sub(boot_delta);
-        if skew.abs() > 5 {
+        if skew.saturating_abs() > 5 {
             return ClockEvent::Stepped { delta_secs: skew };
         }
         let slack = self.expected.as_secs().saturating_mul(3).max(30);
@@ -1418,6 +1417,39 @@ mod tests {
         assert!(!behavior(Level::Green).open_island);
         assert!(!behavior(Level::Green).desktop);
         assert!(behavior(Level::Red).flash_secs == 0 && behavior(Level::Red).urgency == 2);
+    }
+
+    #[test]
+    fn extreme_clocks_and_dates_never_panic() {
+        use crate::agenda::{MAX_TS, MIN_TS};
+        let (_t, mut l) = ledger();
+        let evs = [
+            ev(1, MIN_TS, Level::Red),
+            ev(2, MAX_TS - 1, Level::Yellow),
+            ev(3, MIN_TS, Level::Green),
+        ];
+        for now in [
+            i64::MIN,
+            i64::MIN + 1,
+            -1,
+            0,
+            MIN_TS,
+            MAX_TS,
+            i64::MAX - 1,
+            i64::MAX,
+        ] {
+            let p = plan(&evs, &Policy::default(), Limits::default(), &l, now, &tz());
+            apply(&p, &mut l, now);
+            let _ = until_text(MAX_TS, now);
+            let _ = until_text(MIN_TS, now);
+            let _ = l.prune(now);
+            let _ = l.unacked_red(&evs, now);
+            let _ = is_over(&evs[0], now);
+        }
+        let mut cw = ClockWatch::new(Duration::from_secs(10));
+        for (w, b) in [(i64::MAX, 5u64), (i64::MIN, 6), (0, u64::MAX / 2), (7, 0)] {
+            let _ = cw.observe(w, Duration::from_secs(b));
+        }
     }
 
     #[test]

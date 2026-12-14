@@ -295,7 +295,8 @@ impl AgendaStore {
 
     pub fn add(&mut self, d: &Draft) -> Result<u64, AgendaError> {
         let d = clean_draft(d)?;
-        if self.events.len() >= MAX_EVENTS {
+        // `next_id` saturé (fichier hostile) : jamais d'identifiant dupliqué.
+        if self.events.len() >= MAX_EVENTS || self.next_id == u64::MAX {
             return Err(AgendaError::Full);
         }
         let id = self.next_id;
@@ -450,6 +451,21 @@ mod tests {
             .unwrap();
         assert!(b > a);
         assert!(matches!(s.delete(a), Err(AgendaError::NotFound)));
+    }
+
+    #[test]
+    fn saturated_next_id_never_duplicates() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("islet");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("events.json"),
+            format!("{{\"version\":1,\"next_id\":{},\"events\":[]}}", u64::MAX),
+        )
+        .unwrap();
+        let (mut s, _) = AgendaStore::open(&dir).unwrap();
+        let d = draft("x", at(2026, 12, 14, 9, 0), Level::Green);
+        assert!(matches!(s.add(&d), Err(AgendaError::Full)));
     }
 
     #[test]

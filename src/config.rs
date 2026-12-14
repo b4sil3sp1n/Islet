@@ -286,19 +286,37 @@ pub fn resolve(s: &Settings, ov: Overrides, detected: Option<PanelInfo>) -> Geom
 
 // ------------------------------------------------- détection du panneau KDE
 
+/// Longueur maximale d'une ligne retenue (les autres sont ignorées) et nombre
+/// maximal de lignes lues : un fichier hostile ne doit ni gonfler la mémoire
+/// ni rendre la détection quadratique.
+const MAX_INI_LINE: usize = 256;
+const MAX_INI_LINES: usize = 50_000;
+const MAX_INI_ENTRIES: usize = 20_000;
+const MAX_TOP_PANELS: usize = 16;
+
 /// Lecture d'un INI KDE : `[A][B]` en-tête, `clé=valeur`. Retourne les
-/// paires `(section, clé, valeur)`.
+/// paires `(section, clé, valeur)` utiles (`location`, `plugin`,
+/// `thickness`, `floating`) uniquement.
 fn ini_entries(text: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     let mut section = String::new();
-    for line in text.lines().take(50_000) {
+    for line in text.lines().take(MAX_INI_LINES) {
         let line = line.trim();
+        if line.len() > MAX_INI_LINE {
+            continue;
+        }
         if line.starts_with('[') && line.ends_with(']') {
             section = line.to_string();
         } else if let Some((k, v)) = line.split_once('=')
             && !line.starts_with('#')
         {
-            out.push((section.clone(), k.trim().to_string(), v.trim().to_string()));
+            let k = k.trim();
+            if matches!(k, "location" | "plugin" | "thickness" | "floating") {
+                out.push((section.clone(), k.to_string(), v.trim().to_string()));
+                if out.len() >= MAX_INI_ENTRIES {
+                    break;
+                }
+            }
         }
     }
     out
@@ -325,6 +343,9 @@ pub fn parse_top_panel(appletsrc: &str, shellrc: &str, screen_w: Option<u32>) ->
                 .any(|(s2, k2, v2)| s2 == sec && k2 == "plugin" && v2 == "org.kde.panel")
         {
             top_ids.push(id);
+            if top_ids.len() >= MAX_TOP_PANELS {
+                break;
+            }
         }
     }
     let shell = ini_entries(shellrc);
@@ -456,6 +477,21 @@ thickness=44
         // location=3 sans plugin panneau (ex. widget) : ignoré
         let nopanel = "[Containments][51]\nlocation=3\nplugin=org.kde.plasma.folder\n";
         assert_eq!(parse_top_panel(nopanel, SHELL, None), None);
+    }
+
+    #[test]
+    fn huge_ini_is_bounded_in_time_and_memory() {
+        // en-tête de 1 Mio + 50 000 lignes `location=3` : ni OOM ni quadratique
+        let mut a = format!("[{}]\n", "x".repeat(1 << 20));
+        for i in 0..40_000 {
+            a.push_str(&format!(
+                "[Containments][{i}]\nlocation=3\nplugin=org.kde.panel\n"
+            ));
+        }
+        let t = std::time::Instant::now();
+        let _ = parse_top_panel(&a, &a, Some(1920));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        assert!(ini_entries(&a).len() <= MAX_INI_ENTRIES);
     }
 
     #[test]

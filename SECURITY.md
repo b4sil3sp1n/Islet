@@ -54,8 +54,8 @@ compromission de GTK/GLib/gdk-pixbuf/Mesa, un compositeur malveillant.
   zbus 5 impose une limite fixe de 128 Mio par message, non configurable
   côté client ; on ne peut donc pas rejeter plus tôt. Pour la réduire, abaisser
   `<limit name="max_message_size">` dans la configuration du bus de session.
-- Le minuteur et les répétitions de rappels rouges lisent `CLOCK_BOOTTIME` (veille comprise, via `rustix`, sans `unsafe`). Les rappels d'agenda comparent l'horloge murale (`SystemTime`) aux dates d'événements : un réglage manuel de l'horloge peut décaler un rappel, mais jamais le répéter (journal persistant). Si `reminders.json` est perdu ou corrompu, un rappel déjà émis pour un événement encore à venir peut l'être une seconde fois.
-- Le fuseau horaire est lu par la bibliothèque `jiff` (Rust sûr) depuis `TZ` ou `/etc/localtime` ; sans base de fuseaux, UTC.
+- Le minuteur et les répétitions de rappels rouges lisent `CLOCK_BOOTTIME` (veille comprise, via `rustix`, sans `unsafe`). Les alertes actives sont plafonnées (30) et 6 rappels au plus sont présentés par tour (anti-inondation de notifications). Les rappels d'agenda comparent l'horloge murale (`SystemTime`) aux dates d'événements : un réglage manuel de l'horloge peut décaler un rappel, mais jamais le répéter (journal persistant). Si `reminders.json` est perdu ou corrompu, un rappel déjà émis pour un événement encore à venir peut l'être une seconde fois.
+- Le fuseau horaire est lu par la bibliothèque `jiff` (aucun `unsafe` dans Islet ; `jiff` en utilise en interne pour sa représentation compacte des fuseaux ; features minimales : `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`) depuis `TZ` ou `/etc/localtime` ; sans base de fuseaux, UTC.
 - Les instances de démonstration (`ISLET_DEBUG_*`) n'envoient pas de notifications de bureau et ne lancent pas le planificateur de rappels.
 - `pactl subscribe` est tué et collecté à la fermeture normale d'Islet (arrêt de
   l'application, bouton Quitter). Après un crash/SIGKILL il se termine tout de

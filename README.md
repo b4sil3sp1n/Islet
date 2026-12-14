@@ -166,7 +166,7 @@ Les métadonnées D-Bus, notifications, pochettes et fichiers sont traités comm
 | `notes.json` / `events.json` / `reminders.json` / `config.json` corrompus ou illisibles | jamais écrasés : déplacés en `.bak` (puis `.bak.1`…) ; éléments invalides d'un agenda lisible écartés, original conservé en `.bak` |
 | Fuite des notes et de l'agenda | dossiers 0700, fichiers 0600, écriture atomique, symlinks refusés, tailles et nombres plafonnés, texte assaini (contrôles/bidi) à l'ajout **et** à la lecture |
 | Inondation de rappels | limites par jour / semaine, un rappel par événement à la fois, répétitions rouges plafonnées (10), notification de bureau à arguments fixes (texte échappé) |
-| Fuseau horaire | lu par `jiff` en Rust sûr (`TZ` / `/etc/localtime`), aucun `unsafe` |
+| Fuseau horaire | lu par `jiff` (`TZ` / `/etc/localtime`, sans base de fuseaux : UTC) ; aucun `unsafe` dans le code d'Islet (la bibliothèque `jiff` en contient en interne, features minimales, sans macro procédurale) |
 | Inondation de notifications | canal borné, limiteur de débit, 40 en mémoire, taille d'entrée plafonnée |
 | Code `unsafe` / panics | `#![forbid(unsafe_code)]`, `unwrap`/`expect`/`panic` interdits (clippy) |
 | Dépendances | `Cargo.lock` versionné, `cargo audit` + `cargo deny` en CI |

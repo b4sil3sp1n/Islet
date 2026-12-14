@@ -1355,6 +1355,13 @@ impl App {
         let Ok((mut store, _)) = AgendaStore::open(&dir) else {
             return;
         };
+        // Dossier de démonstration jetable : retiré à la fermeture.
+        if let Some(app) = self.w.window.application() {
+            let d = dir.clone();
+            app.connect_shutdown(move |_| {
+                let _ = std::fs::remove_dir_all(&d);
+            });
+        }
         let tz = crate::calendar::system_tz();
         let now = agenda::now_unix();
         let today = crate::calendar::date_of(now, &tz).unwrap_or(self.today_date());
@@ -1567,6 +1574,11 @@ fn header_tab(icon: Icon, name: &'static str) -> (gtk4::Button, &'static str) {
 }
 
 pub fn build(application: &gtk4::Application, overrides: crate::config::Overrides) {
+    // Une seconde activation (relance du lanceur) ne doit ni ouvrir une
+    // deuxième île ni démarrer un second planificateur de rappels.
+    if !application.windows().is_empty() {
+        return;
+    }
     // Réglages persistants (illisibles : valeurs par défaut, fichier mis de côté).
     let settings = config::default_dir()
         .and_then(|d| config::load(&d).ok())
