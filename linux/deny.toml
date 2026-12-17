@@ -1,0 +1,53 @@
+# Configuration cargo-deny : https://embarkstudios.github.io/cargo-deny/
+[graph]
+targets = [{ triple = "x86_64-unknown-linux-gnu" }, { triple = "aarch64-unknown-linux-gnu" }]
+
+[advisories]
+version = 2
+yanked = "deny"
+# Trois avis « unmaintained » (pas des vulnérabilités) sur la pile zbus 5 :
+# zbus_names, zvariant, zvariant_derive. Aucun correctif n'existe ; la
+# migration vers zbus 6 demande une réécriture de backend.rs. Risque accepté
+# (code Rust sûr, entrées D-Bus bornées, voir SECURITY.md).
+# À RÉEXAMINER au plus tard le 2027-03-14 : retirer ces lignes si une version
+# maintenue existe, sinon prolonger avec une nouvelle justification.
+ignore = [
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained, pas de correctif ; revue 2027-03-14" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained, pas de correctif ; revue 2027-03-14" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained, pas de correctif ; revue 2027-03-14" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "BSD-2-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  "Unlicense",
+  "CDLA-Permissive-2.0",
+  "OpenSSL",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+  # Pas de pile TLS système/OpenSSL : on reste sur rustls.
+  { name = "openssl" },
+  { name = "openssl-sys" },
+  { name = "native-tls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
